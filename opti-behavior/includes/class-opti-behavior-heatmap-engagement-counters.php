@@ -43,6 +43,8 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 
 	const STATE_OPTION      = 'opti_behavior_engagement_counters';
 	const COLUMNS_TRANSIENT = 'opti_behavior_engagement_cols';
+	/** Cache of "can one transaction hold the counters and the progress?" (OPT-3627). */
+	const ATOMIC_TRANSIENT = 'opti_behavior_engagement_atomic';
 	const TICK_HOOK         = 'opti_behavior_engagement_counters_tick';
 
 	/** Pro must be at least this version before Free stops writing scroll/move rows. */
@@ -52,12 +54,18 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	const SCROLL_EVENTS = array( 32, 33 );
 	const MOVE_EVENTS   = array( 48, 49 );
 
-	/** Rows per id-range chunk for backfill / purge. */
-	const CHUNK_SIZE = 20000;
+	/** Rows per id-range chunk for backfill / purge (gentle mode baseline). */
+	const CHUNK_SIZE = 5000;
+	/** Hard ceiling of one id-range chunk, fast mode included (OPT-3627). */
+	const CHUNK_MAX = 10000;
 	/** Seconds of work per cron tick. */
 	const TIME_BUDGET = 10;
 	/** Sessions per batched UPDATE during backfill. */
 	const UPDATE_BATCH = 500;
+	/** Lock option of the maintenance tick: two rounds must never overlap (OPT-3627). */
+	const LOCK = 'opti_behavior_engagement_counters_lock';
+	/** Lock lifetime in seconds; pushed further away after every chunk. */
+	const LOCK_TTL = 120;
 
 	/** @var array|null */
 	private static $state = null;
@@ -65,6 +73,8 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	private static $columns_ready = null;
 	/** @var bool|null */
 	private static $lean = null;
+	/** @var bool|null Transactional pair possible (OPT-3627). */
+	private static $atomic_ok = null;
 	/** @var array<string,array<string,int>> */
 	private static $buffer = array();
 	/** @var bool */
@@ -85,6 +95,8 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 				'schema'          => 0,
 				'snapshot_id'     => 0,
 				'backfill_cursor' => 0,
+				'backfill_hi'     => 0,
+				'backfill_batch'  => 0,
 				'backfill_done'   => 0,
 				'purge_cursor'    => 0,
 				'purge_max'       => 0,
@@ -118,6 +130,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		self::$state         = null;
 		self::$columns_ready = null;
 		self::$lean          = null;
+		self::$atomic_ok     = null;
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -140,12 +153,12 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	 */
 	private static function probe_columns() {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_sessions';
+		$table = Opti_Behavior_DB::table( 'sessions' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		$found = $wpdb->get_col(
+		$found = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME IN (%s, %s, %s)',
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				$table,
 				'click_count',
 				'scroll_count',
@@ -165,9 +178,9 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	public static function ensure_schema() {
 		global $wpdb;
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) ) {
 			return false;
 		}
 
@@ -178,7 +191,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 				$adds[] = "ADD COLUMN {$col} int(10) UNSIGNED NOT NULL DEFAULT 0";
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name from $wpdb->prefix; column names come from the hardcoded self::columns() list.
-			$wpdb->query( "ALTER TABLE {$sessions} " . implode( ', ', $adds ) );
+			Opti_Behavior_DB::db()->query( "ALTER TABLE {$sessions} " . implode( ', ', $adds ) );
 			$missing = array_diff( self::columns(), self::probe_columns() );
 			if ( $missing ) {
 				delete_transient( self::COLUMNS_TRANSIENT );
@@ -192,12 +205,12 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 
 		$state = self::get_state();
 		if ( empty( $state['schema'] ) ) {
-			$events = $wpdb->prefix . 'optibehavior_events';
+			$events = Opti_Behavior_DB::table( 'events' );
 			$max_id = 0;
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $events ) ) ) {
+			if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $events ) ) ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-				$max_id = (int) $wpdb->get_var( "SELECT MAX(id) FROM {$events}" );
+				$max_id = (int) Opti_Behavior_DB::db()->get_var( "SELECT MAX(id) FROM {$events}" );
 			}
 			$state['schema']          = 1;
 			$state['snapshot_id']     = $max_id;
@@ -394,13 +407,13 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		$buffer       = self::$buffer;
 		self::$buffer = array();
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		$counters = self::columns_ready();
 
 		foreach ( $buffer as $session_id => $counts ) {
 			if ( $counters ) {
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-				$wpdb->query(
+				Opti_Behavior_DB::db()->query(
 					$wpdb->prepare(
 						"UPDATE {$sessions}
 						 SET events_count = events_count + %d,
@@ -418,7 +431,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 				// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			} else {
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-				$wpdb->query(
+				Opti_Behavior_DB::db()->query(
 					$wpdb->prepare(
 						"UPDATE {$sessions} SET events_count = events_count + %d WHERE id = %s",
 						$counts['events'],
@@ -448,7 +461,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		global $wpdb;
 
 		if ( self::is_lean() ) {
-			$sessions = $wpdb->prefix . 'optibehavior_sessions';
+			$sessions = Opti_Behavior_DB::table( 'sessions' );
 			$where    = $single_session ? ' WHERE id = %s' : '';
 			return "SELECT id AS session_id,
 					COALESCE(click_count, 0) AS click_count,
@@ -458,7 +471,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 				FROM {$sessions}{$where}";
 		}
 
-		$events = $wpdb->prefix . 'optibehavior_events';
+		$events = Opti_Behavior_DB::table( 'events' );
 		$where  = $single_session ? ' AND session_id = %s' : '';
 		return "SELECT session_id,
 				SUM(CASE WHEN event IN (16,17) THEN 1 ELSE 0 END) AS click_count,
@@ -485,7 +498,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		$where_sql = trim( (string) $where_sql );
 
 		if ( self::is_lean() ) {
-			$daily = $wpdb->prefix . 'optibehavior_heatmap_daily';
+			$daily = Opti_Behavior_DB::table( 'heatmap_daily' );
 			$where = $where_sql ? ' WHERE ' . str_replace( '{page}', 'page_id', $where_sql ) : '';
 			return "SELECT page_id AS page_id2,
 					SUM(click_pc) AS click_pc,
@@ -499,7 +512,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 				GROUP BY page_id";
 		}
 
-		$events = $wpdb->prefix . 'optibehavior_events';
+		$events = Opti_Behavior_DB::table( 'events' );
 		$where  = $where_sql ? ' AND ' . str_replace( '{page}', 'page_id2', $where_sql ) : '';
 		return "SELECT page_id2,
 				COUNT( event = 16 OR NULL ) AS click_pc,
@@ -540,7 +553,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	/**
 	 * Human-readable migration progress for the Storage Stats panel.
 	 *
-	 * @return array{phase:string,label:string,percent:int,blocked_by:string,lean:bool,purged_rows:int,pending:bool,next_run:int}
+	 * @return array{phase:string,label:string,percent:int,cursor:int,total:int,percent_fine:float,blocked_by:string,lean:bool,purged_rows:int,pending:bool,next_run:int}
 	 */
 	public static function progress() {
 		$state   = self::get_state();
@@ -548,12 +561,20 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		$percent = 0;
 		$phase   = 'pending';
 		$blocked = '';
+		// Row cursor of the current phase. On a 2.5M-row install one tick moves a
+		// fraction of a percent, so an integer percent sits on "0 %" for a long
+		// while and the card looks frozen (OPT-3199): the screen shows these two
+		// numbers as well, and they move on every tick.
+		$cursor = 0;
+		$total  = 0;
 
 		if ( ! self::columns_ready() ) {
 			$phase = 'schema';
 		} elseif ( empty( $state['backfill_done'] ) ) {
 			$phase   = 'backfill';
 			$snap    = max( 1, (int) $state['snapshot_id'] );
+			$cursor  = min( (int) $state['backfill_cursor'], $snap );
+			$total   = $snap;
 			$percent = (int) floor( 100 * min( 1, (int) $state['backfill_cursor'] / $snap ) );
 		} elseif ( ! $lean ) {
 			$phase = 'blocked';
@@ -567,6 +588,8 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		} elseif ( empty( $state['purge_done'] ) ) {
 			$phase   = 'purge';
 			$max     = max( 1, (int) $state['purge_max'] );
+			$cursor  = min( (int) $state['purge_cursor'], $max );
+			$total   = $max;
 			$percent = (int) floor( 100 * min( 1, (int) $state['purge_cursor'] / $max ) );
 		} elseif ( empty( $state['optimized'] ) ) {
 			$phase   = 'optimize';
@@ -592,6 +615,12 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 			'phase'       => $phase,
 			'label'       => $labels[ $phase ],
 			'percent'     => $percent,
+			// Fine-grained progress of the current phase (OPT-3199): id cursor over
+			// the phase's id snapshot, plus a 2-decimal percent, so the screen can
+			// prove a tick did something even below 1 %.
+			'cursor'      => $cursor,
+			'total'       => $total,
+			'percent_fine' => $total > 0 ? round( 100 * min( 1, $cursor / $total ), 2 ) : (float) $percent,
 			'blocked_by'  => $blocked,
 			'lean'        => $lean,
 			'purged_rows' => (int) $state['purged_rows'],
@@ -616,8 +645,170 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		}
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Shared background budget (OPT-3627)                                 */
+	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Rows of one id-range chunk: the shared budget decides (fast mode asks for
+	 * more), never more than {@see CHUNK_MAX}.
+	 *
+	 * @return int
+	 */
+	private static function chunk_size() {
+		$chunk = self::CHUNK_SIZE;
+
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			$chunk = (int) Opti_Behavior_Background_Budget::chunk( $chunk );
+		}
+
+		return max( 1, min( self::CHUNK_MAX, $chunk ) );
+	}
+
+	/**
+	 * Why this round must stop now: time, memory or server load. '' = keep going.
+	 *
+	 * @param float $deadline microtime deadline of the round.
+	 * @return string '', 'time', 'memory' or 'load'.
+	 */
+	private static function budget_stop( $deadline ) {
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			return (string) Opti_Behavior_Background_Budget::stop_now( $deadline );
+		}
+
+		return ( microtime( true ) >= (float) $deadline ) ? 'time' : '';
+	}
+
+	/**
+	 * Breathe between two chunks so the visitors' queries get the server back.
+	 */
+	private static function budget_pause() {
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			Opti_Behavior_Background_Budget::pause();
+		}
+	}
+
+	/**
+	 * Heartbeat of the tick lock after a chunk. False = the lock was lost (this
+	 * round was frozen longer than the TTL): it must stop at once.
+	 *
+	 * @return bool
+	 */
+	private static function budget_touch_lock() {
+		if ( ! class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			return true;
+		}
+
+		return (bool) Opti_Behavior_Background_Budget::touch_lock( self::LOCK, self::LOCK_TTL );
+	}
+
+	/**
+	 * Open a transaction around one batch of counter updates + the state write.
+	 *
+	 * The counters are incremented (`click_count = click_count + ...`), so a
+	 * batch replayed after a crash would count the same events twice. When the
+	 * plugin tables live in the WordPress database — the default — the UPDATE
+	 * and the progress written in `wp_options` share one connection, so one
+	 * InnoDB transaction makes the pair atomic: a process killed anywhere leaves
+	 * either both or neither.
+	 *
+	 * It only works where both tables are transactional and on one connection:
+	 * a separate plugin database, or an options table still in MyISAM (old
+	 * installs), cannot be committed together. Progress is then saved per batch
+	 * (see {@see backfill_step()}), which bounds a replay to the single batch
+	 * that was in flight.
+	 *
+	 * @return bool True when a transaction is open.
+	 */
+	private static function begin_atomic_batch() {
+		global $wpdb;
+
+		if ( ! self::atomic_batches_possible() ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- transaction control, no table involved.
+		return false !== $wpdb->query( 'START TRANSACTION' );
+	}
+
+	/**
+	 * Can one transaction hold a counter UPDATE and the progress written in
+	 * `wp_options` together? Only when the plugin tables live in the WordPress
+	 * database and both tables are InnoDB. Read once, then cached for a day.
+	 *
+	 * @return bool
+	 */
+	private static function atomic_batches_possible() {
+		global $wpdb;
+
+		if ( null !== self::$atomic_ok ) {
+			return self::$atomic_ok;
+		}
+
+		if ( class_exists( 'Opti_Behavior_DB' ) && Opti_Behavior_DB::is_separate() ) {
+			self::$atomic_ok = false;
+
+			return false;
+		}
+
+		$cached = get_transient( self::ATOMIC_TRANSIENT );
+		if ( '1' === $cached || '0' === $cached ) {
+			self::$atomic_ok = ( '1' === $cached );
+
+			return self::$atomic_ok;
+		}
+
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- information_schema lookup, cached for a day.
+		$engines = $wpdb->get_col(
+			$wpdb->prepare(
+				'SELECT LOWER( ENGINE ) FROM information_schema.TABLES
+				WHERE TABLE_SCHEMA = %s AND TABLE_NAME IN ( %s, %s )',
+				Opti_Behavior_DB::name(),
+				$wpdb->options,
+				$sessions
+			)
+		);
+
+		$engines         = array_map( 'strval', (array) $engines );
+		self::$atomic_ok = ( 2 === count( $engines ) && array( 'innodb', 'innodb' ) === $engines );
+
+		set_transient( self::ATOMIC_TRANSIENT, self::$atomic_ok ? '1' : '0', DAY_IN_SECONDS );
+
+		return self::$atomic_ok;
+	}
+
+	/**
+	 * Commit the batch transaction opened by {@see begin_atomic_batch()}.
+	 */
+	private static function commit_atomic_batch() {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- transaction control, no table involved.
+		$wpdb->query( 'COMMIT' );
+	}
+
+	/**
+	 * Roll the batch transaction back and forget the cached state: the option
+	 * row went back to its committed value with it.
+	 */
+	private static function rollback_atomic_batch() {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- transaction control, no table involved.
+		$wpdb->query( 'ROLLBACK' );
+
+		self::$state = null;
+		wp_cache_delete( self::STATE_OPTION, 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+	}
+
 	/**
 	 * Cron handler: time-boxed backfill, then purge. Reschedules itself.
+	 *
+	 * Only one round at a time (OPT-3627): the lock of the shared background
+	 * budget is atomic (add_option) and expires, so a killed round frees it.
 	 *
 	 * @return array Progress summary.
 	 */
@@ -635,7 +826,34 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 			}
 		}
 
-		$budget   = ( null === $time_budget ) ? self::TIME_BUDGET : max( 1, (int) $time_budget );
+		if ( class_exists( 'Opti_Behavior_Background_Budget' )
+			&& ! Opti_Behavior_Background_Budget::claim_lock( self::LOCK, self::LOCK_TTL ) ) {
+			// Another round is already working: nothing to do, not an error.
+			return $summary;
+		}
+
+		try {
+			return self::run_tick_locked( $summary, $time_budget );
+		} finally {
+			if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+				Opti_Behavior_Background_Budget::release_lock( self::LOCK );
+			}
+		}
+	}
+
+	/**
+	 * Body of one tick, lock held.
+	 *
+	 * @param array    $summary     Progress summary to fill.
+	 * @param int|null $time_budget Seconds of work, null = the shared budget.
+	 * @return array
+	 */
+	private static function run_tick_locked( array $summary, $time_budget = null ) {
+		if ( null === $time_budget && class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			$budget = (int) Opti_Behavior_Background_Budget::seconds( self::TIME_BUDGET );
+		} else {
+			$budget = ( null === $time_budget ) ? self::TIME_BUDGET : max( 1, (int) $time_budget );
+		}
 		$deadline = microtime( true ) + $budget;
 		$state    = self::get_state();
 
@@ -648,7 +866,7 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 			// New legacy rows may exist if Pro was temporarily downgraded.
 			self::maybe_reopen_purge();
 			$state = self::get_state();
-			if ( empty( $state['purge_done'] ) && microtime( true ) < $deadline ) {
+			if ( empty( $state['purge_done'] ) && '' === self::budget_stop( $deadline ) ) {
 				$summary['purged_rows'] = self::purge_step( $deadline );
 				$state                  = self::get_state();
 			}
@@ -675,17 +893,96 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	}
 
 	/**
+	 * Size of the events table (data + index), 0 when it cannot be read.
+	 *
+	 * @since 2026-11-12 (OPT-3374)
+	 * @param string $events Full table name.
+	 * @return int Bytes.
+	 */
+	private static function events_table_bytes( $events ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- information_schema lookup on a background tick.
+		$row = Opti_Behavior_DB::db()->get_row(
+			$wpdb->prepare(
+				"SELECT COALESCE( DATA_LENGTH, 0 ) AS data_length, COALESCE( INDEX_LENGTH, 0 ) AS index_length
+				FROM information_schema.TABLES
+				WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s",
+				Opti_Behavior_DB::name(),
+				$events
+			),
+			ARRAY_A
+		);
+
+		if ( ! is_array( $row ) ) {
+			return 0;
+		}
+
+		return absint( $row['data_length'] ) + absint( $row['index_length'] );
+	}
+
+	/**
+	 * Whether an automatic OPTIMIZE must leave the events table alone (OPT-3374).
+	 *
+	 * @since 2026-11-12
+	 * @param int $table_bytes Data + index length.
+	 * @return bool
+	 */
+	private static function auto_optimize_blocked( $table_bytes ) {
+		if ( class_exists( 'Opti_Behavior_Smart_Cleanup_Service' ) ) {
+			return (bool) Opti_Behavior_Smart_Cleanup_Service::auto_optimize_blocked( $table_bytes, true );
+		}
+
+		$max_bytes = (int) apply_filters( 'opti_behavior_auto_optimize_max_bytes', 268435456 );
+
+		return ( $max_bytes > 0 && absint( $table_bytes ) > $max_bytes );
+	}
+
+	/**
 	 * Rebuild the events tablespace so the deleted rows' space is actually
 	 * released (InnoDB keeps it allocated after DELETE, so the Storage Stats
 	 * numbers do not move until this runs). Runs once per migration.
 	 *
-	 * @return bool True when OPTIMIZE completed.
+	 * OPT-3374: an automatic OPTIMIZE rewrites the whole table under a metadata
+	 * lock, so over
+	 * {@see Opti_Behavior_Smart_Cleanup_Service::AUTO_OPTIMIZE_MAX_BYTES} (256 MB,
+	 * filter `opti_behavior_auto_optimize_max_bytes`) the step is recorded as
+	 * skipped instead of run — the admin optimizes by hand from the Danger Zone.
+	 *
+	 * @return bool True when OPTIMIZE completed (or was deliberately skipped).
 	 */
 	private static function optimize_step() {
 		global $wpdb;
 
 		$state  = self::get_state();
-		$events = $wpdb->prefix . 'optibehavior_events';
+		$events = Opti_Behavior_DB::table( 'events' );
+
+		$table_bytes = self::events_table_bytes( $events );
+		if ( self::auto_optimize_blocked( $table_bytes ) ) {
+			$state['optimized']    = 'skipped_large';
+			$state['optimized_at'] = current_time( 'mysql' );
+			$state['last_error']   = '';
+			self::save_state( $state );
+
+			if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+				Opti_Behavior_Background_Budget::log(
+					'retention',
+					sprintf(
+						/* translators: internal cleanup log line, never shown translated. */
+						'OPTIMIZE skipped: %1$s is %2$d MB, over the automatic limit. Optimize it by hand when the site is quiet.',
+						$events,
+						(int) round( $table_bytes / 1024 / 1024 )
+					),
+					array(
+						'table'       => $events,
+						'table_bytes' => $table_bytes,
+						'outcome'     => 'skipped_large',
+					)
+				);
+			}
+
+			return true;
+		}
 
 		if ( function_exists( 'set_time_limit' ) ) {
 			@set_time_limit( 600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,Squiz.PHP.DiscouragedFunctions.Discouraged -- One-off OPTIMIZE TABLE on a background cron tick; guarded by function_exists, failure is harmless.
@@ -695,12 +992,12 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-		$result = $wpdb->query( "OPTIMIZE TABLE {$events}" );
+		$result = Opti_Behavior_DB::db()->query( "OPTIMIZE TABLE {$events}" );
 		// OPTIMIZE returns a result set ("Table does not support optimize,
 		// doing recreate + analyze instead" is the normal InnoDB note), so any
 		// non-false return means the rebuild ran.
 		if ( false === $result ) {
-			$state['last_error'] = 'OPTIMIZE TABLE failed: ' . $wpdb->last_error;
+			$state['last_error'] = 'OPTIMIZE TABLE failed: ' . Opti_Behavior_DB::db()->last_error;
 			self::save_state( $state );
 			return false;
 		}
@@ -715,6 +1012,15 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 	/**
 	 * Fold legacy rows (id <= snapshot) into the session counters.
 	 *
+	 * Crash-safe (OPT-3627): the id range being folded (`backfill_hi`) is
+	 * written BEFORE the first UPDATE and the number of batches already applied
+	 * (`backfill_batch`) after each one, so a killed round redoes the same range
+	 * and skips what it had already added. The SELECT is ordered by session_id,
+	 * so the batches of a replay are the same ones. Where the options table and
+	 * the plugin tables are both InnoDB on one connection, the UPDATE and that
+	 * progress are even committed together (see {@see begin_atomic_batch()}):
+	 * nothing can then be counted twice, whenever the process dies.
+	 *
 	 * @param float $deadline microtime() deadline.
 	 * @return int Event rows folded.
 	 */
@@ -722,30 +1028,42 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		global $wpdb;
 
 		$state    = self::get_state();
-		$events   = $wpdb->prefix . 'optibehavior_events';
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$events   = Opti_Behavior_DB::table( 'events' );
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		$snapshot = (int) $state['snapshot_id'];
 		$folded   = 0;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $events ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $events ) ) ) {
 			$state['backfill_done'] = 1;
 			self::save_state( $state );
 			return 0;
 		}
 
-		while ( microtime( true ) < $deadline ) {
+		while ( '' === self::budget_stop( $deadline ) ) {
 			$lo = (int) $state['backfill_cursor'];
 			if ( $lo >= $snapshot ) {
-				$state['backfill_done'] = 1;
-				$state['lean_since']    = current_time( 'mysql' );
+				$state['backfill_done']  = 1;
+				$state['backfill_hi']    = 0;
+				$state['backfill_batch'] = 0;
+				$state['lean_since']     = current_time( 'mysql' );
 				self::save_state( $state );
 				break;
 			}
-			$hi = min( $lo + self::CHUNK_SIZE, $snapshot );
+
+			// A range left open by a killed round is redone as it was; a fresh
+			// one is written down before the first UPDATE.
+			$hi = (int) $state['backfill_hi'];
+			if ( $hi <= $lo || $hi > $snapshot ) {
+				$hi                      = min( $lo + self::chunk_size(), $snapshot );
+				$state['backfill_hi']    = $hi;
+				$state['backfill_batch'] = 0;
+				self::save_state( $state );
+			}
+			$applied = (int) $state['backfill_batch'];
 
 			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT session_id,
 						SUM(CASE WHEN event IN (16,17) THEN 1 ELSE 0 END) AS c,
@@ -755,32 +1073,45 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 					WHERE id > %d AND id <= %d
 					  AND session_id IS NOT NULL AND session_id <> ''
 					  AND event IN (16,17,32,33,48,49)
-					GROUP BY session_id",
+					GROUP BY session_id
+					ORDER BY session_id",
 					$lo,
 					$hi
 				)
 			);
 			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-			foreach ( array_chunk( (array) $rows, self::UPDATE_BATCH ) as $batch ) {
+			$batches = array_chunk( (array) $rows, self::UPDATE_BATCH );
+			$total   = count( $batches );
+
+			foreach ( $batches as $index => $batch ) {
+				if ( $index < $applied ) {
+					// Already added by the round that was killed.
+					continue;
+				}
+
 				$ids    = array();
 				$case_c = '';
 				$case_s = '';
 				$case_m = '';
+				$batch_folded = 0;
 				foreach ( $batch as $row ) {
-					$sid     = esc_sql( (string) $row->session_id );
-					$ids[]   = "'{$sid}'";
-					$case_c .= " WHEN '{$sid}' THEN " . (int) $row->c;
-					$case_s .= " WHEN '{$sid}' THEN " . (int) $row->s;
-					$case_m .= " WHEN '{$sid}' THEN " . (int) $row->m;
-					$folded += (int) $row->c + (int) $row->s + (int) $row->m;
+					$sid           = esc_sql( (string) $row->session_id );
+					$ids[]         = "'{$sid}'";
+					$case_c       .= " WHEN '{$sid}' THEN " . (int) $row->c;
+					$case_s       .= " WHEN '{$sid}' THEN " . (int) $row->s;
+					$case_m       .= " WHEN '{$sid}' THEN " . (int) $row->m;
+					$batch_folded += (int) $row->c + (int) $row->s + (int) $row->m;
 				}
 				if ( ! $ids ) {
 					continue;
 				}
 				$id_list = implode( ',', $ids );
+
+				$atomic = self::begin_atomic_batch();
+
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name from $wpdb->prefix; session ids pass through esc_sql() and every count is cast to int (one batched CASE update instead of N queries).
-				$wpdb->query(
+				$updated = Opti_Behavior_DB::db()->query(
 					"UPDATE {$sessions}
 					 SET click_count  = click_count  + (CASE id{$case_c} ELSE 0 END),
 					     scroll_count = scroll_count + (CASE id{$case_s} ELSE 0 END),
@@ -788,10 +1119,52 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 					 WHERE id IN ({$id_list})"
 				);
 				// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+				if ( false === $updated ) {
+					// SQL error: undo this batch, keep the progress of the
+					// previous ones, retry on the next tick.
+					if ( $atomic ) {
+						self::rollback_atomic_batch();
+					}
+					$state               = self::get_state();
+					$state['last_error'] = 'engagement backfill UPDATE failed: ' . Opti_Behavior_DB::db()->last_error;
+					self::save_state( $state );
+
+					return $folded;
+				}
+
+				// Progress of this chunk, committed with the UPDATE itself when
+				// both live on the same connection.
+				$state['backfill_batch'] = $index + 1;
+				if ( $index + 1 >= $total ) {
+					$state['backfill_cursor'] = $hi;
+					$state['backfill_hi']     = 0;
+					$state['backfill_batch']  = 0;
+				}
+				$state['last_error'] = '';
+				self::save_state( $state );
+
+				if ( $atomic ) {
+					self::commit_atomic_batch();
+				}
+
+				$folded += $batch_folded;
 			}
 
-			$state['backfill_cursor'] = $hi;
-			self::save_state( $state );
+			if ( $total <= $applied ) {
+				// Empty range, or a chunk whose last batch was already applied.
+				$state['backfill_cursor'] = $hi;
+				$state['backfill_hi']     = 0;
+				$state['backfill_batch']  = 0;
+				self::save_state( $state );
+			}
+
+			self::budget_pause();
+
+			if ( ! self::budget_touch_lock() ) {
+				// Lock lost (round frozen longer than the TTL): stop at once.
+				break;
+			}
 		}
 
 		return $folded;
@@ -807,14 +1180,14 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		if ( empty( $state['purge_done'] ) ) {
 			return;
 		}
-		$events = $wpdb->prefix . 'optibehavior_events';
+		$events = Opti_Behavior_DB::table( 'events' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-		$max_id = (int) $wpdb->get_var( "SELECT MAX(id) FROM {$events}" );
+		$max_id = (int) Opti_Behavior_DB::db()->get_var( "SELECT MAX(id) FROM {$events}" );
 		if ( $max_id <= (int) $state['purge_max'] ) {
 			return;
 		}
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-		$stragglers = (int) $wpdb->get_var(
+		$stragglers = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM {$events} WHERE id > %d AND event IN (32,33,48,49)",
 				(int) $state['purge_max']
@@ -842,26 +1215,26 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 		global $wpdb;
 
 		$state  = self::get_state();
-		$events = $wpdb->prefix . 'optibehavior_events';
+		$events = Opti_Behavior_DB::table( 'events' );
 		$purged = 0;
 
 		if ( empty( $state['purge_max'] ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-			$state['purge_max'] = (int) $wpdb->get_var( "SELECT MAX(id) FROM {$events}" );
+			$state['purge_max'] = (int) Opti_Behavior_DB::db()->get_var( "SELECT MAX(id) FROM {$events}" );
 			self::save_state( $state );
 		}
 		$max = (int) $state['purge_max'];
 
-		while ( microtime( true ) < $deadline ) {
+		while ( '' === self::budget_stop( $deadline ) ) {
 			$lo = (int) $state['purge_cursor'];
 			if ( $lo >= $max ) {
 				$state['purge_done'] = 1;
 				self::save_state( $state );
 				break;
 			}
-			$hi = min( $lo + self::CHUNK_SIZE, $max );
+			$hi = min( $lo + self::chunk_size(), $max );
 			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix (identifiers cannot be placeholders on WP < 6.2); all values are bound via prepare() or cast to int.
-			$deleted = $wpdb->query(
+			$deleted = Opti_Behavior_DB::db()->query(
 				$wpdb->prepare(
 					"DELETE FROM {$events} WHERE id > %d AND id <= %d AND event IN (32,33,48,49)",
 					$lo,
@@ -877,6 +1250,13 @@ class Opti_Behavior_Heatmap_Engagement_Counters {
 			$state['purge_cursor']  = $hi;
 			$state['purged_rows']   = (int) $state['purged_rows'] + (int) $deleted;
 			self::save_state( $state );
+
+			self::budget_pause();
+
+			if ( ! self::budget_touch_lock() ) {
+				// Lock lost (round frozen longer than the TTL): stop at once.
+				break;
+			}
 		}
 
 		return $purged;

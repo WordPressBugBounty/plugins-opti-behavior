@@ -254,11 +254,11 @@ class Opti_Behavior_Review_Banner {
 		}
 
 		global $wpdb;
-		$table    = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table    = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$in       = implode( ',', $page_ids );
 		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix, IDs cast with absint(); runs until the moment is stored, then never again.
-		$found = $wpdb->get_var( "SELECT 1 FROM `{$table}` WHERE page_id IN ({$in}) AND click_count > 0 LIMIT 1" );
+		$found = Opti_Behavior_DB::db()->get_var( "SELECT 1 FROM `{$table}` WHERE page_id IN ({$in}) AND click_count > 0 LIMIT 1" );
 		$wpdb->suppress_errors( $suppress );
 
 		if ( $found ) {

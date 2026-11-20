@@ -1815,15 +1815,15 @@ class Opti_Behavior_Report_Site {
 			array( $from, $to, (bool) $spam ),
 			function () use ( $from, $to, $spam ) {
 				global $wpdb;
-				$funnels_table  = $wpdb->prefix . 'opti_behavior_funnels';
-				$tracking_table = $wpdb->prefix . 'opti_behavior_funnel_tracking';
-				$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+				$funnels_table  = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
+				$tracking_table = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
+				$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix, clauses built by the plugin; values prepared.
-				if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $tracking_table ) ) ) !== $tracking_table ) {
+				if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $tracking_table ) ) ) !== $tracking_table ) {
 					return array( array(), array() );
 				}
 				$confirmed = class_exists( 'Opti_Behavior_Funnel_Database' ) && method_exists( 'Opti_Behavior_Funnel_Database', 'confirmed_sql' ) ? Opti_Behavior_Funnel_Database::confirmed_sql( 'f' ) : '';
-				$funnels   = $wpdb->get_results( "SELECT f.id, f.name, f.steps FROM {$funnels_table} f WHERE f.status = 'active'{$confirmed} ORDER BY f.id ASC LIMIT 50", ARRAY_A );
+				$funnels   = Opti_Behavior_DB::db()->get_results( "SELECT f.id, f.name, f.steps FROM {$funnels_table} f WHERE f.status = 'active'{$confirmed} ORDER BY f.id ASC LIMIT 50", ARRAY_A );
 				$scope     = class_exists( 'Opti_Behavior_Smart_Insights_Funnel_Aggregator' )
 					? ( new Opti_Behavior_Smart_Insights_Funnel_Aggregator() )->get_tracking_spam_exclusion_clause( 't', $sessions_table, (bool) $spam )
 					: '';
@@ -1838,7 +1838,7 @@ class Opti_Behavior_Report_Site {
 						$from . ' 00:00:00',
 						self::shift_day( $to, 1 ) . ' 00:00:00'
 					);
-					$rows = $wpdb->get_results( "SELECT x.m, COUNT(*) AS n, SUM(x.c) AS done FROM ( {$sql}{$scope} GROUP BY t.session_id ) x GROUP BY x.m", ARRAY_A );
+					$rows = Opti_Behavior_DB::db()->get_results( "SELECT x.m, COUNT(*) AS n, SUM(x.c) AS done FROM ( {$sql}{$scope} GROUP BY t.session_id ) x GROUP BY x.m", ARRAY_A );
 					$counts[ (int) $f['id'] ] = is_array( $rows ) ? $rows : array();
 				}
 				// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -2160,13 +2160,13 @@ class Opti_Behavior_Report_Site {
 			array( $from, $to, (bool) $spam ),
 			function () use ( $from, $to, $spam ) {
 				global $wpdb;
-				$table = $wpdb->prefix . 'optibehavior_ab_impressions';
+				$table = Opti_Behavior_DB::table( 'ab_impressions' );
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix, spam clause built by the plugin; values prepared.
-				if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) !== $table ) {
+				if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) !== $table ) {
 					return array();
 				}
 				$sql = $wpdb->prepare( "SELECT i.test_id, COUNT(DISTINCT i.visitor_id) AS v FROM {$table} i WHERE i.created_at BETWEEN %s AND %s", $from . ' 00:00:00', $to . ' 23:59:59' );
-				$ids = $wpdb->get_results( $sql . Opti_Behavior_AB_Test_Database::get_ab_spam_session_filter_sql( 'i', (bool) $spam ) . ' GROUP BY i.test_id ORDER BY v DESC, i.test_id ASC LIMIT ' . (int) self::TOP_AB_TESTS, ARRAY_A );
+				$ids = Opti_Behavior_DB::db()->get_results( $sql . Opti_Behavior_AB_Test_Database::get_ab_spam_session_filter_sql( 'i', (bool) $spam ) . ' GROUP BY i.test_id ORDER BY v DESC, i.test_id ASC LIMIT ' . (int) self::TOP_AB_TESTS, ARRAY_A );
 				// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 				$out = array();
 				foreach ( is_array( $ids ) ? $ids : array() as $row ) {
@@ -2417,14 +2417,15 @@ class Opti_Behavior_Report_Site {
 				global $wpdb;
 				$spam_sql = class_exists( 'Opti_Behavior_Stats_Spam_Filter' ) ? Opti_Behavior_Stats_Spam_Filter::session_sql( 's', 'AND', (bool) $spam ) : '';
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix, spam clause built by the plugin; values prepared.
-				$rows = $wpdb->get_results(
+				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+				$rows = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
 						"SELECT e.page_id2 AS pid, MAX(p.title) AS title, MAX(p.url) AS url,
 							MAX(e.element_tag) AS tag, MAX(e.element_text) AS txt, MAX(e.element_class) AS cls, MAX(e.element_id) AS eid,
 							COUNT(*) AS c
-						FROM {$wpdb->prefix}optibehavior_events e
-						INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
-						LEFT JOIN {$wpdb->prefix}optibehavior_pages p ON p.id = e.page_id2
+						FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+						INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
+						LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON p.id = e.page_id2
 						WHERE e.insert_at BETWEEN %s AND %s
 						AND e.event IN (16, 17)
 						AND LOWER(COALESCE(e.element_tag, '')) NOT IN ('', 'html', 'body')
@@ -2437,6 +2438,7 @@ class Opti_Behavior_Report_Site {
 					),
 					ARRAY_A
 				);
+				// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 				// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 				return is_array( $rows ) ? $rows : array();
@@ -2630,10 +2632,11 @@ class Opti_Behavior_Report_Site {
 				global $wpdb;
 				$spam_sql = class_exists( 'Opti_Behavior_Stats_Spam_Filter' ) ? Opti_Behavior_Stats_Spam_Filter::session_sql( 's', 'AND', (bool) $spam ) : '';
 				// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix, spam clause built by the plugin; values prepared.
-				$rows = $wpdb->get_results(
+				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+				$rows = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
 						"SELECT DAYOFWEEK(s.start_time) - 1 AS d, HOUR(s.start_time) AS h, COUNT(*) AS c
-						FROM {$wpdb->prefix}optibehavior_sessions s
+						FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 						WHERE s.start_time BETWEEN %s AND %s
 						{$spam_sql}
 						GROUP BY d, h",
@@ -2642,6 +2645,7 @@ class Opti_Behavior_Report_Site {
 					),
 					ARRAY_A
 				);
+				// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 				// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 				return is_array( $rows ) ? $rows : array();
@@ -3289,7 +3293,15 @@ class Opti_Behavior_Report_Site {
 		if ( ! $blocks ) {
 			return '';
 		}
-		$html  = '<div class="xr-section obr-signals"><div class="xr-sec-head"><h2>' . esc_html__( 'Signals by module', 'opti-behavior' ) . '</h2><span class="xr-aside">' . esc_html( self::day_long( $ctx['from'] ) . ' – ' . self::day_long( $ctx['to'] ) ) . '</span></div>';
+		$aside = esc_html( self::day_long( $ctx['from'] ) . ' – ' . self::day_long( $ctx['to'] ) );
+		$no    = isset( $data['no'] ) ? (int) $data['no'] : 0;
+		// OPT-3466: numbered only when the document numbers this block. The Free
+		// short report leaves it without a number; the Pro full report lists it
+		// in the contents, so it gets the same number there.
+		$head  = $no > 0
+			? self::sec_head( $no, __( 'Signals by module', 'opti-behavior' ), $aside )
+			: '<div class="xr-sec-head"><h2>' . esc_html__( 'Signals by module', 'opti-behavior' ) . '</h2><span class="xr-aside">' . $aside . '</span></div>';
+		$html  = '<div class="xr-section obr-signals">' . $head;
 		$rows  = '';
 		$lines = '';
 		foreach ( $blocks as $b ) {

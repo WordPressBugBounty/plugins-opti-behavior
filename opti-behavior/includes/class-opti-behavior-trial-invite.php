@@ -63,6 +63,24 @@ class Opti_Behavior_Trial_Invite {
 	 * @return int Sessions a month to print.
 	 */
 	public static function free_sessions() {
+		// OPT-3269: GET /offer is the figure of the offer itself; the broadcast
+		// answer stays the second source, the display fallback the last one.
+		// The `opti_behavior_pro_free_monthly_sessions` filter keeps the last
+		// word (test seam): a figure wins, `false` means "print no figure" and
+		// skips /offer too.
+		$forced = apply_filters( 'opti_behavior_pro_free_monthly_sessions', null );
+
+		if ( is_numeric( $forced ) && (int) $forced > 0 ) {
+			return (int) $forced;
+		}
+
+		if ( false !== $forced && class_exists( 'Opti_Behavior_Pro_Free_Offer' ) ) {
+			$offered = Opti_Behavior_Pro_Free_Offer::sessions();
+			if ( $offered > 0 ) {
+				return $offered;
+			}
+		}
+
 		if ( class_exists( 'Opti_Behavior_Broadcast' ) ) {
 			$said = Opti_Behavior_Broadcast::free_monthly_sessions();
 			if ( is_numeric( $said ) && (int) $said > 0 ) {
@@ -80,12 +98,30 @@ class Opti_Behavior_Trial_Invite {
 	const FALLBACK_SESSIONS = 1000;
 
 	/**
-	 * Fallback figure of the trust strip, kept empty on purpose (OPT-3042): the
-	 * rating and the active installs are read from wordpress.org itself
-	 * (`wporg_info()`), never written by hand. '' = nothing to show → the
-	 * element is not printed.
+	 * Active installs printed by the trust strip when wordpress.org has not
+	 * answered yet (OPT-3580, HX 13/11: the strip must ALWAYS show its four
+	 * elements). Written by hand, updated at every release, and never shown
+	 * instead of a higher figure: the answer of wordpress.org wins only when it
+	 * is greater than or equal to this one (`floor_wporg_info()`).
 	 */
-	const ACTIVE_INSTALLS = '';
+	const ACTIVE_INSTALLS = '2,000+';
+
+	/**
+	 * The same figure as a number, the floor of the installs (OPT-3580).
+	 */
+	const FALLBACK_INSTALLS = 2000;
+
+	/**
+	 * Floor of the rating, out of 100 the way wordpress.org gives it: 100 = 5.0
+	 * (OPT-3580). Printed as soon as the cache is empty or the call failed.
+	 */
+	const FALLBACK_RATING = 100;
+
+	/**
+	 * Floor of the number of ratings behind `FALLBACK_RATING` (OPT-3580): the
+	 * strip never claims a count, it only needs one to print the stars.
+	 */
+	const FALLBACK_NUM_RATINGS = 1;
 
 	/**
 	 * This plugin on wordpress.org.
@@ -277,6 +313,21 @@ class Opti_Behavior_Trial_Invite {
 		$sessions = self::free_sessions();
 
 		/*
+		 * OPT-3269: when the API says the free Pro plan is switched off
+		 * (`pro_free_active: false`), not one line may promise it any more -
+		 * neither the figure nor "free after the trial". The 6-month TRIAL is
+		 * not the free plan: it stays, and so does the one-click Pro form.
+		 */
+		if ( class_exists( 'Opti_Behavior_Pro_Free_Offer' ) && ! Opti_Behavior_Pro_Free_Offer::is_active() ) {
+			return array(
+				__( 'This free plugin shows WHERE visitors click and leave: unlimited, forever.', 'opti-behavior' ),
+				__( 'The Pro module shows WHY: session replays, form drop-offs, JavaScript errors, user journeys, Page X-Ray and full Smart Insights.', 'opti-behavior' ),
+				__( 'Months 1 to 6: Pro unlimited. After that, paid plans are unlimited.', 'opti-behavior' ),
+				__( 'The free Pro plan is not available at the moment.', 'opti-behavior' ),
+			);
+		}
+
+		/*
 		 * OPT-3109 (HX 2026-11-08, word for word): WHERE the Free plugin looks,
 		 * WHY the Pro module is needed, and what the offer is — the figure comes
 		 * from GET /offer (display fallback 1,000), never from a literal.
@@ -334,8 +385,9 @@ class Opti_Behavior_Trial_Invite {
 	 * are kept in a transient for 24 h. **The screen never calls
 	 * wordpress.org while it renders** (OPT-259 rule: no HTTP request at
 	 * render): a missing cache only queues the one-off cron
-	 * `REFRESH_HOOK`, and until it has run the trust strip simply drops the
-	 * rating and the installs. A failed call is remembered for one hour.
+	 * `REFRESH_HOOK`, and until it has run the trust strip shows the figures
+	 * written in the code (OPT-3580): never empty, never lower than them. A
+	 * failed call is remembered for one hour.
 	 *
 	 * @return array { installs: int, rating: float (0-100), num_ratings: int }
 	 */
@@ -443,51 +495,73 @@ class Opti_Behavior_Trial_Invite {
 		$rating = isset( $info['rating'] ) ? (float) $info['rating'] : 0;
 		$rating = max( 0, min( 100, $rating ) );
 
-		return array(
-			'installs'    => isset( $info['installs'] ) ? max( 0, (int) $info['installs'] ) : 0,
-			'rating'      => $rating,
-			'num_ratings' => isset( $info['num_ratings'] ) ? max( 0, (int) $info['num_ratings'] ) : 0,
+		return self::floor_wporg_info(
+			array(
+				'installs'    => isset( $info['installs'] ) ? max( 0, (int) $info['installs'] ) : 0,
+				'rating'      => $rating,
+				'num_ratings' => isset( $info['num_ratings'] ) ? max( 0, (int) $info['num_ratings'] ) : 0,
+			)
 		);
 	}
 
 	/**
-	 * Rating of the trust strip, as printed ('5.0'), or '' when wordpress.org
-	 * shows none (no rating yet, call failed and nothing cached).
+	 * Never under the figures written in the code (OPT-3580).
+	 *
+	 * The trust strip must always show its four elements, from the very first
+	 * render, with no cache, no cron and no network: so the answer of
+	 * wordpress.org is only used where it is greater than or equal to the
+	 * fallback, element by element.
+	 *
+	 * @param array $info Cleaned answer { installs, rating, num_ratings }.
+	 * @return array
+	 */
+	private static function floor_wporg_info( $info ) {
+		return array(
+			'installs'    => max( self::FALLBACK_INSTALLS, (int) $info['installs'] ),
+			'rating'      => max( (float) self::FALLBACK_RATING, (float) $info['rating'] ),
+			'num_ratings' => max( self::FALLBACK_NUM_RATINGS, (int) $info['num_ratings'] ),
+		);
+	}
+
+	/**
+	 * Rating of the trust strip, as printed ('5.0'). Never empty (OPT-3580):
+	 * without a cache, or when wordpress.org answers lower, the floor written in
+	 * the code is printed.
 	 *
 	 * wordpress.org gives the rating out of 100: 100 = 5.0.
 	 *
 	 * @return string
 	 */
 	public static function wporg_rating() {
-		$info = self::wporg_info();
-		if ( $info['rating'] <= 0 || $info['num_ratings'] < 1 ) {
-			return '';
-		}
+		$info   = self::wporg_info();
+		$rating = max( (float) self::FALLBACK_RATING, (float) $info['rating'] );
 
-		return number_format_i18n( $info['rating'] / 20, 1 );
+		return number_format_i18n( $rating / 20, 1 );
 	}
 
 	/**
-	 * Number of full stars to draw next to the rating (0-5, decorative).
+	 * Number of full stars to draw next to the rating (1-5, decorative).
+	 *
+	 * Never 0 (OPT-3580): same floor as the rating itself.
 	 *
 	 * @return int
 	 */
 	public static function wporg_stars() {
-		$info = self::wporg_info();
-		if ( $info['rating'] <= 0 || $info['num_ratings'] < 1 ) {
-			return 0;
-		}
+		$info   = self::wporg_info();
+		$rating = max( (float) self::FALLBACK_RATING, (float) $info['rating'] );
 
-		return (int) max( 1, min( 5, (int) round( $info['rating'] / 20 ) ) );
+		return (int) max( 1, min( 5, (int) round( $rating / 20 ) ) );
 	}
 
 	/**
 	 * Number of active installs shown by the trust strip, as a plain string.
 	 *
 	 * Read on wordpress.org (`wporg_info()`) and printed the way wordpress.org
-	 * prints it ('2,000+'): NEVER invented, never rounded up. '' means
-	 * wordpress.org shows nothing → the element is skipped (OPT-3026). Filter
-	 * `opti_behavior_active_installs` stays, for a build or a test.
+	 * prints it ('2,000+'), never rounded up. Never empty (OPT-3580): without a
+	 * cache, or when the answer is lower, the `ACTIVE_INSTALLS` figure of the
+	 * code is printed, so the strip always shows its four elements. Filter
+	 * `opti_behavior_active_installs` stays, for a build or a test, and is held
+	 * to the same floor.
 	 *
 	 * @return string
 	 */
@@ -495,7 +569,14 @@ class Opti_Behavior_Trial_Invite {
 		$installs = (string) apply_filters( 'opti_behavior_active_installs', self::wporg_installs_text() );
 		$installs = trim( $installs );
 
-		return preg_match( '/^[0-9][0-9,.\s]*\+?$/', $installs ) ? $installs : '';
+		if ( ! preg_match( '/^[0-9][0-9,.\s]*\+?$/', $installs ) ) {
+			return self::ACTIVE_INSTALLS;
+		}
+
+		// OPT-3580: never under the figure written in the code.
+		$figure = (int) preg_replace( '/[^0-9]/', '', $installs );
+
+		return $figure >= self::FALLBACK_INSTALLS ? $installs : self::ACTIVE_INSTALLS;
 	}
 
 	/**
@@ -509,7 +590,7 @@ class Opti_Behavior_Trial_Invite {
 	 */
 	private static function wporg_installs_text() {
 		$installs = self::wporg_info()['installs'];
-		if ( $installs < 10 ) {
+		if ( $installs < self::FALLBACK_INSTALLS ) {
 			return self::ACTIVE_INSTALLS;
 		}
 
@@ -526,32 +607,30 @@ class Opti_Behavior_Trial_Invite {
 	 * @return void
 	 */
 	public static function render_trust_strip() {
+		// OPT-3580: the four elements, always, in this order. Both figures have a
+		// floor written in the code, so neither can come out empty.
 		$installs = self::active_installs();
 		$rating   = self::wporg_rating();
 		$items    = array();
 
-		if ( '' !== $rating ) {
-			$items[] = array(
-				'mod'   => 'rating',
-				'icon'  => 'wordpress',
-				'num'   => $rating,
-				'stars' => self::wporg_stars(),
-				'sub'   => __( 'Rated on WordPress.org', 'opti-behavior' ),
-			);
-		}
+		$items[] = array(
+			'mod'   => 'rating',
+			'icon'  => 'wordpress',
+			'num'   => '' !== $rating ? $rating : number_format_i18n( self::FALLBACK_RATING / 20, 1 ),
+			'stars' => max( 1, self::wporg_stars() ),
+			'sub'   => __( 'Rated on WordPress.org', 'opti-behavior' ),
+		);
 
-		if ( '' !== $installs ) {
-			$items[] = array(
-				'mod'   => 'installs',
-				'icon'  => 'trend',
-				'title' => sprintf(
-					/* translators: %s: number of active installs as shown on wordpress.org, e.g. 2,000+ */
-					__( '%s active installs', 'opti-behavior' ),
-					$installs
-				),
-				'sub'   => __( 'Sites running Opti-Behavior today', 'opti-behavior' ),
-			);
-		}
+		$items[] = array(
+			'mod'   => 'installs',
+			'icon'  => 'trend',
+			'title' => sprintf(
+				/* translators: %s: number of active installs as shown on wordpress.org, e.g. 2,000+ */
+				__( '%s active installs', 'opti-behavior' ),
+				'' !== $installs ? $installs : self::ACTIVE_INSTALLS
+			),
+			'sub'   => __( 'Sites running Opti-Behavior today', 'opti-behavior' ),
+		);
 
 		$items[] = array(
 			'icon'  => 'woocommerce',

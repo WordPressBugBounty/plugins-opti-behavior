@@ -457,8 +457,8 @@ class Opti_Behavior_Heatmap_Bot_Tracker {
 	private function store_bot_visit( $bot_type, $user_agent, $ip, $visited_url, $referrer ) {
 		global $wpdb;
 
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_bot_visits",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'bot_visits' ),
 			array(
 				'bot_type'    => $bot_type,
 				'user_agent'  => $user_agent,

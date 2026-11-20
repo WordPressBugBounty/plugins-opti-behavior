@@ -430,9 +430,9 @@ if ( ! function_exists( 'opti_behavior_heatmap_ingest_flush_default_window' ) ) 
 		if ( ! is_array( $scale ) || ! isset( $scale['rows'], $scale['at'] )
 			|| (int) $scale['at'] > $now || ( $now - (int) $scale['at'] ) >= HOUR_IN_SECONDS ) {
 			global $wpdb;
-			$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+			$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Size guard on own table; cached in an option right below.
-			$rows  = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+			$rows  = (int) Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM {$table}" );
 			$scale = array(
 				'rows' => $rows,
 				'at'   => $now,

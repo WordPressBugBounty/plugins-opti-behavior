@@ -238,13 +238,13 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 			'aborted'   => false,
 		);
 
-		$registry_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$pages_table    = $wpdb->prefix . 'optibehavior_pages';
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$registry_table = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$pages_table    = Opti_Behavior_DB::table( 'pages' );
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 
 		foreach ( array( $registry_table, $pages_table, $sessions_table ) as $table ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence guard; cron/CLI only.
-			if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+			if ( ! Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
 				$result['complete'] = true;
 				return $result;
 			}
@@ -559,13 +559,13 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 	private function resolve_page_id( $file_page_id, $url ) {
 		global $wpdb;
 
-		$pages_table = $wpdb->prefix . 'optibehavior_pages';
+		$pages_table = Opti_Behavior_DB::table( 'pages' );
 		$now         = current_time( 'mysql' );
 		$normalized  = $this->normalize_url( $url );
 
 		if ( $file_page_id > 0 ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; id prepared.
-			$existing_url = $wpdb->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table} WHERE id = %d", $file_page_id ) );
+			$existing_url = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table} WHERE id = %d", $file_page_id ) );
 
 			if ( null !== $existing_url ) {
 				if ( $this->normalize_url( (string) $existing_url ) === $normalized ) {
@@ -577,7 +577,7 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 				// Row gone: re-create it under its ORIGINAL id so surviving
 				// events/session_pages references keep pointing at the page.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; wpdb->insert prepares values.
-				$ok = $wpdb->insert(
+				$ok = Opti_Behavior_DB::db()->insert(
 					$pages_table,
 					array(
 						'id'        => $file_page_id,
@@ -595,7 +595,7 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 				// Race: someone inserted the id between SELECT and INSERT —
 				// re-check whose URL it is now.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; id prepared.
-				$existing_url = $wpdb->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table} WHERE id = %d", $file_page_id ) );
+				$existing_url = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table} WHERE id = %d", $file_page_id ) );
 				if ( null !== $existing_url && $this->normalize_url( (string) $existing_url ) === $normalized ) {
 					return $file_page_id;
 				}
@@ -605,13 +605,13 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 		// Unknown/collided id: reuse an existing row for the same URL when one
 		// exists (avoid duplicate page rows), else insert a fresh row (new id).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; url prepared and indexed.
-		$by_url = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$pages_table} WHERE url = %s ORDER BY id ASC LIMIT 1", $url ) );
+		$by_url = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT id FROM {$pages_table} WHERE url = %s ORDER BY id ASC LIMIT 1", $url ) );
 		if ( $by_url > 0 ) {
 			return $by_url;
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; wpdb->insert prepares values.
-		$ok = $wpdb->insert(
+		$ok = Opti_Behavior_DB::db()->insert(
 			$pages_table,
 			array(
 				'url'       => $url,
@@ -623,7 +623,7 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 			array( '%s', '%s', '%s', '%s', '%s' )
 		);
 
-		return ( false !== $ok ) ? (int) $wpdb->insert_id : 0;
+		return ( false !== $ok ) ? (int) Opti_Behavior_DB::db()->insert_id : 0;
 	}
 
 	/**
@@ -639,19 +639,19 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 	private function insert_registry_row( $url_hash, $page_id, $url, $counts, $last_ts ) {
 		global $wpdb;
 
-		$registry_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$registry_table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$now            = current_time( 'mysql' );
 
 		// Race guard: live traffic (write-path upsert) may have created the row
 		// since the batched pre-check — url_hash is UNIQUE, so re-check first.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; value prepared.
-		$exists = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$registry_table} WHERE url_hash = %s", $url_hash ) );
+		$exists = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$registry_table} WHERE url_hash = %s", $url_hash ) );
 		if ( $exists > 0 ) {
 			return 'existing';
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; wpdb->insert prepares values.
-		$ok = $wpdb->insert(
+		$ok = Opti_Behavior_DB::db()->insert(
 			$registry_table,
 			array(
 				'page_id'      => $page_id,
@@ -670,7 +670,7 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 		if ( false === $ok ) {
 			// Duplicate-key race on the UNIQUE url_hash counts as existing.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; value prepared.
-			$exists = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$registry_table} WHERE url_hash = %s", $url_hash ) );
+			$exists = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$registry_table} WHERE url_hash = %s", $url_hash ) );
 			return $exists > 0 ? 'existing' : 'invalid';
 		}
 
@@ -721,7 +721,7 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 		}
 		$pending = array_keys( $pending );
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 
 		foreach ( array_chunk( $pending, 500 ) as $chunk ) {
 			// Build the 3-form set for the chunk.
@@ -738,7 +738,7 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 			$prev_suppress = $wpdb->suppress_errors( true );
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table from $wpdb->prefix; all values parameterized.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT id, traffic_type FROM {$sessions_table}
 					WHERE id IN ({$ph})
@@ -748,11 +748,11 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 				)
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
-			if ( ! empty( $wpdb->last_error ) ) {
+			if ( ! empty( Opti_Behavior_DB::db()->last_error ) ) {
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				// REGEXP_REPLACE unavailable: degrade to raw-id + RIGHT() matching.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table from $wpdb->prefix; all values parameterized.
-				$rows = $wpdb->get_results(
+				$rows = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
 						"SELECT id, traffic_type FROM {$sessions_table}
 						WHERE id IN ({$ph}) OR RIGHT(id, 8) IN ({$ph})",
@@ -815,12 +815,12 @@ class Opti_Behavior_Heatmap_Registry_Rebuild {
 			return array();
 		}
 
-		$registry_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$registry_table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$ph             = implode( ',', array_fill( 0, count( $hashes ), '%s' ) );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table from $wpdb->prefix; values parameterized; url_hash is UNIQUE-indexed.
-		$found = $wpdb->get_col( $wpdb->prepare( "SELECT url_hash FROM {$registry_table} WHERE url_hash IN ({$ph})", $hashes ) );
+		$found = Opti_Behavior_DB::db()->get_col( $wpdb->prepare( "SELECT url_hash FROM {$registry_table} WHERE url_hash IN ({$ph})", $hashes ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$map = array();

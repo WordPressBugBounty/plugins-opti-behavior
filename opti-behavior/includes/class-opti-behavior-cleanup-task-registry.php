@@ -53,6 +53,9 @@ class Opti_Behavior_Cleanup_Task_Registry {
 	/** Seconds a run-now request stays attributable to the next run of its hook. */
 	const MANUAL_TTL = 3600;
 
+	/** Seconds before a "queued" marker with no pending event counts as a killed run (OPT-3278). */
+	const ABANDONED_RUN_TTL = 3600;
+
 	/** Run statuses, lowest to highest precedence when several reports merge. */
 	const RUN_STATUSES = array( 'skipped', 'completed', 'partial', 'aborted', 'deferred' );
 
@@ -384,6 +387,44 @@ class Opti_Behavior_Cleanup_Task_Registry {
 				return __( 'Daily (with Daily data retention)', 'opti-behavior' );
 			},
 			'next_run_note_cb' => function ( $has_event, $enabled ) {
+				$daily = wp_next_scheduled( 'opti_behavior_heatmap_cron_daily' );
+				if ( $daily ) {
+					return sprintf(
+						/* translators: %s: site-local date/time of the next Daily data retention run. */
+						__( 'Next automatic pass: with Daily data retention on %s.', 'opti-behavior' ),
+						wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $daily )
+					);
+				}
+				return __( 'Runs with Daily data retention (that event is not scheduled right now).', 'opti-behavior' );
+			},
+			'settings_anchor'  => '#opti-behavior-cleanup-tasks-panel',
+			'run_now'          => 'cron-spawn',
+		);
+
+		// 7b. Disk space reclaim (OPT-3721) — online rebuild of ONE big table per
+		// night, which the schema upkeep above never does (its OPTIMIZE stops at
+		// the 64/128 MB ceiling, so a purged multi-gigabyte table keeps its pages).
+		$tasks[] = array(
+			'id'               => 'db-space-reclaim',
+			'group'            => 'database',
+			'title'            => __( 'Give deleted space back to the disk', 'opti-behavior' ),
+			'description'      => __( 'Rebuilds one plugin table at a time, online and at night, so the space of deleted rows goes back to the operating system. Free disk space is checked first; nothing starts when it is unknown.', 'opti-behavior' ),
+			'details'          => class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ? Opti_Behavior_DB_Space_Reclaim::describe() : array(),
+			'hook'             => 'opti_behavior_db_space_reclaim_run',
+			'kind'             => 'recurring',
+			'enabled_cb'       => '__return_true',
+			'last_run_cb'      => function () {
+				$state = class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ? Opti_Behavior_DB_Space_Reclaim::get_state() : array();
+				return ! empty( $state['last_run'] ) ? (string) $state['last_run'] : null;
+			},
+			'frequency_cb'     => function () {
+				return __( 'Nightly, between 01:00 and 05:00 (one table per night)', 'opti-behavior' );
+			},
+			'next_run_note_cb' => function ( $has_event, $enabled ) {
+				$blocker = class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ? Opti_Behavior_DB_Space_Reclaim::blocker() : '';
+				if ( '' !== $blocker ) {
+					return $blocker;
+				}
 				$daily = wp_next_scheduled( 'opti_behavior_heatmap_cron_daily' );
 				if ( $daily ) {
 					return sprintf(
@@ -930,6 +971,8 @@ class Opti_Behavior_Cleanup_Task_Registry {
 	 * @return void
 	 */
 	public static function begin_run( $task_id ) {
+		self::reap_abandoned_runs();
+
 		self::$run_stack[] = array(
 			'task_id'                   => sanitize_key( (string) $task_id ),
 			'status'                    => '',
@@ -1255,9 +1298,85 @@ class Opti_Behavior_Cleanup_Task_Registry {
 			'retention' => __( 'Data retention', 'opti-behavior' ),
 			'auto'      => __( 'Spam/bot purge', 'opti-behavior' ),
 			'danger-zone-reset' => __( 'Danger Zone data reset', 'opti-behavior' ),
+			// Background jobs: without a label here they read "Db migration" (OPT-3280).
+			'db-migration'      => __( 'Database move', 'opti-behavior' ),
+			'storage-move'      => __( 'Data folder move', 'opti-behavior' ),
 		);
 
 		return isset( $legacy[ $type ] ) ? $legacy[ $type ] : ucfirst( str_replace( array( '-', '_' ), ' ', $type ) );
+	}
+
+	/**
+	 * Close the "queued" markers of runs that were killed mid-flight (OPT-3278).
+	 *
+	 * A cron round stopped by a fatal error, a kill or an OOM never reaches
+	 * end_run(): its one-off event is already consumed, so the Cleanup History
+	 * kept a "Waiting for the background job…" line forever and the task waited
+	 * for its next schedule. Any marker older than ABANDONED_RUN_TTL with no
+	 * pending event on the task's hook is turned into an interrupted entry and
+	 * the task is queued again once.
+	 *
+	 * @since 2026-11-11
+	 * @return int Markers closed.
+	 */
+	public static function reap_abandoned_runs() {
+		$logs = get_option( 'opti_behavior_cleanup_logs', array() );
+		if ( ! is_array( $logs ) || empty( $logs ) ) {
+			return 0;
+		}
+
+		$ttl     = (int) apply_filters( 'opti_behavior_cleanup_abandoned_run_ttl', self::ABANDONED_RUN_TTL );
+		$ttl     = max( 300, $ttl );
+		$now     = time();
+		$closed  = 0;
+		$requeue = array();
+
+		foreach ( $logs as $index => $log ) {
+			if ( ! is_array( $log ) || empty( $log['timestamp'] ) ) {
+				continue;
+			}
+			if ( ! isset( $log['status'] ) || 'queued' !== $log['status'] ) {
+				continue;
+			}
+
+			$task_id = isset( $log['type'] ) ? sanitize_key( (string) $log['type'] ) : '';
+			$task    = '' === $task_id ? null : self::get_task( $task_id );
+			if ( null === $task ) {
+				continue;
+			}
+
+			$age = $now - (int) get_gmt_from_date( (string) $log['timestamp'], 'U' );
+			if ( $age < $ttl ) {
+				continue;
+			}
+
+			$hook = isset( $task['hook'] ) ? (string) $task['hook'] : '';
+			if ( '' !== $hook && wp_next_scheduled( $hook ) ) {
+				continue; // The run is still ahead of us.
+			}
+
+			$logs[ $index ]['status'] = 'interrupted';
+			$notes                    = isset( $logs[ $index ]['notes'] ) ? (array) $logs[ $index ]['notes'] : array();
+			$notes[]                  = __( 'This run never reported back (server stopped it). It was queued again.', 'opti-behavior' );
+			$logs[ $index ]['notes']  = array_values( array_unique( $notes ) );
+			++$closed;
+
+			$enabled = isset( $task['enabled_cb'] ) && is_callable( $task['enabled_cb'] ) ? (bool) call_user_func( $task['enabled_cb'] ) : true;
+			if ( '' !== $hook && $enabled && 'recurring' === $task['kind'] ) {
+				$requeue[ $hook ] = true;
+			}
+		}
+
+		if ( $closed > 0 ) {
+			update_option( 'opti_behavior_cleanup_logs', $logs, false );
+			foreach ( array_keys( $requeue ) as $hook ) {
+				if ( ! wp_next_scheduled( $hook ) ) {
+					wp_schedule_single_event( $now + MINUTE_IN_SECONDS, $hook );
+				}
+			}
+		}
+
+		return $closed;
 	}
 
 	/**

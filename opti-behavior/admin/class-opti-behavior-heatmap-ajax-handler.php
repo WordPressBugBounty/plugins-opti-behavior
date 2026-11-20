@@ -149,6 +149,12 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// Database optimization handler
 		add_action( 'wp_ajax_opti_behavior_run_db_optimization', array( $this, 'ajax_run_db_optimization' ) );
 
+		// OPT-3721: "Reclaim disk space" on the Storage screen — same nonce as
+		// the optimization above, three steps: read, start, follow / stop.
+		add_action( 'wp_ajax_opti_behavior_reclaim_space_status', array( $this, 'ajax_reclaim_space_status' ) );
+		add_action( 'wp_ajax_opti_behavior_reclaim_space_start', array( $this, 'ajax_reclaim_space_start' ) );
+		add_action( 'wp_ajax_opti_behavior_reclaim_space_cancel', array( $this, 'ajax_reclaim_space_cancel' ) );
+
 		// Country backfill handler — retries country detection for visitors with NULL country
 		add_action( 'wp_ajax_opti_behavior_backfill_countries', array( $this, 'ajax_backfill_countries' ) );
 	}
@@ -300,7 +306,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	 */
 	private function handle_heatmap_event( $event_data, $session_id_from_js = null, $visitor_id_from_js = null, $screen_width = null, $screen_height = null, $referrer = '', $utm_source = '', $utm_medium = '', $utm_campaign = '', $utm_term = '', $utm_content = '' ) {
 		global $wpdb;
-		$table_name = $wpdb->prefix . 'optibehavior_events';
+		$table_name = Opti_Behavior_DB::table( 'events' );
 
 		// DEBUG: Log incoming event data
 		$debug_manager = $this->core->get_debug_manager();
@@ -460,7 +466,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			|| Opti_Behavior_Heatmap_Engagement_Counters::should_store_event_row( $event_numeric );
 
 		$insert_result = $store_event_row
-			? $wpdb->insert(
+			? Opti_Behavior_DB::db()->insert(
 				$table_name,
 				$event_row,
 				$event_row_formats
@@ -474,12 +480,12 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// is still recorded; element data resumes once the schema is upgraded.
 		$optional_event_fields = ( isset( $element_fields ) ? $element_fields : array() ) + $anchor_fields;
 		if ( $store_event_row && false === $insert_result && $optional_event_fields && array_intersect_key( $event_row, $optional_event_fields ) ) {
-			$debug_manager->log( 'Event insert failed with element fields (' . $wpdb->last_error . ') - retrying without element data. Deactivate/reactivate the plugin to upgrade the events table schema.', 'error', 'ajax' );
+			$debug_manager->log( 'Event insert failed with element fields (' . Opti_Behavior_DB::db()->last_error . ') - retrying without element data. Deactivate/reactivate the plugin to upgrade the events table schema.', 'error', 'ajax' );
 			$base_field_count  = 9; // page_id, event, device, x, y, width, height, time, insert_at.
 			$event_row         = array_diff_key( $event_row, $optional_event_fields );
 			$event_row_formats = array_slice( $event_row_formats, 0, $base_field_count );
 
-			$insert_result = $wpdb->insert(
+			$insert_result = Opti_Behavior_DB::db()->insert(
 				$table_name,
 				$event_row,
 				$event_row_formats
@@ -490,9 +496,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		if ( ! $store_event_row ) {
 			$debug_manager->log( "Event row skipped (lean mode) event=$event_numeric, device=$device", 'debug', 'ajax' );
 		} elseif ( $insert_result === false ) {
-			$debug_manager->log( "Database insert FAILED! Error: " . $wpdb->last_error . ", event=$event_numeric, device=$device", 'error', 'ajax' );
+			$debug_manager->log( "Database insert FAILED! Error: " . Opti_Behavior_DB::db()->last_error . ", event=$event_numeric, device=$device", 'error', 'ajax' );
 		} else {
-			$inserted_id = $wpdb->insert_id;
+			$inserted_id = Opti_Behavior_DB::db()->insert_id;
 			$debug_manager->log( "Event inserted with ID=$inserted_id (event=$event_numeric, device=$device)", 'info', 'ajax' );
 		}
 
@@ -517,9 +523,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			Opti_Behavior_Heatmap_Engagement_Counters::record( $session_id, $is_consent_click ? 0 : $event_numeric );
 		} else {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$wpdb->query(
+			Opti_Behavior_DB::db()->query(
 				$wpdb->prepare(
-					"UPDATE {$wpdb->prefix}optibehavior_sessions SET events_count = events_count + 1 WHERE id = %s",
+					"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . " SET events_count = events_count + 1 WHERE id = %s",
 					$session_id
 				)
 			);
@@ -599,13 +605,13 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			return;
 		}
 
-		$events_table        = $wpdb->prefix . 'optibehavior_events';
-		$session_pages_table = $wpdb->prefix . 'optibehavior_session_pages';
+		$events_table        = Opti_Behavior_DB::table( 'events' );
+		$session_pages_table = Opti_Behavior_DB::table( 'session_pages' );
 
 		// Authoritative heatmap click count for this (session, page): desktop + mobile clicks,
 		// cookie / consent banner clicks left out (same rule as the session counter).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$heatmap_clicks = (int) $wpdb->get_var(
+		$heatmap_clicks = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM {$events_table}
 				WHERE session_id = %s AND page_id = %d AND event IN (16, 17)
@@ -622,7 +628,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// Monotonic MAX reconciliation guarded by COALESCE(clicks_count, 0) < heatmap count:
 		// never lowers a value, never adds to a beacon-owned value that already meets/exceeds it.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$wpdb->query(
+		Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"UPDATE {$session_pages_table}
 				SET clicks_count = %d
@@ -702,9 +708,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// Get visitor info for metadata
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$visitor = $wpdb->get_row(
+		$visitor = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
-				"SELECT country, browser, device_type, os FROM {$wpdb->prefix}optibehavior_visitors WHERE id = %s",
+				"SELECT country, browser, device_type, os FROM " . Opti_Behavior_DB::table( 'visitors' ) . " WHERE id = %s",
 				$visitor_id
 			)
 		);
@@ -713,9 +719,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// plus UTM attribution used to tag the heatmap filename for fast
 		// filename-scan filtering on the heatmap detail page.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$session_row = $wpdb->get_row(
+		$session_row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
-				"SELECT user_id, utm_campaign, utm_source, utm_medium FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+				"SELECT user_id, utm_campaign, utm_source, utm_medium FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 				$session_id
 			)
 		);
@@ -902,8 +908,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		// Check if session already exists
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$session = $wpdb->get_row( $wpdb->prepare(
-			"SELECT id, start_time, page_views, user_id FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+		$session = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+			"SELECT id, start_time, page_views, user_id FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 			$session_id
 		) );
 
@@ -932,8 +938,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			// This handles the case where the session was created on a direct visit (no referrer)
 			// and then the user navigates to another page with a referrer
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$session_full = $wpdb->get_row( $wpdb->prepare(
-				"SELECT referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+			$session_full = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+				"SELECT referrer, utm_source, utm_medium, utm_campaign, utm_term, utm_content FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 				$session_id
 			) );
 
@@ -983,8 +989,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			// the heartbeat (3600s) and session-end (7200s) write paths.
 			$duration_cap = max( $idle_gap, (int) apply_filters( 'opti_behavior_session_duration_cap_total', 7200 ) );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$wpdb->query( $wpdb->prepare(
-				"UPDATE {$wpdb->prefix}optibehavior_sessions
+			Opti_Behavior_DB::db()->query( $wpdb->prepare(
+				"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . "
 				SET duration = LEAST( %d, duration + (
 					CASE
 						WHEN TIMESTAMPDIFF(SECOND, COALESCE(end_time, start_time), %s) BETWEEN 0 AND %d
@@ -1000,8 +1006,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				$session_id
 			) );
 
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_sessions",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'sessions' ),
 				$update_data,
 				array( 'id' => $session_id ),
 				$update_format,
@@ -1069,8 +1075,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			'is_bounce'    => 1,
 		);
 
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_sessions",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'sessions' ),
 			$session_data,
 			array( '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d' )
 		);
@@ -1109,8 +1115,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		// Single query to check existence AND get screen + geo data (avoids 3 separate queries)
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$existing = $wpdb->get_row( $wpdb->prepare(
-			"SELECT id, screen_width, screen_height, country, country_name, timezone FROM {$wpdb->prefix}optibehavior_visitors WHERE id = %s",
+		$existing = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+			"SELECT id, screen_width, screen_height, country, country_name, timezone FROM " . Opti_Behavior_DB::table( 'visitors' ) . " WHERE id = %s",
 			$visitor_id
 		) );
 
@@ -1152,8 +1158,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				}
 			}
 
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_visitors",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'visitors' ),
 				$update_data,
 				array( 'id' => $visitor_id ),
 				$update_format,
@@ -1223,9 +1229,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			$i++;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Column list is hardcoded; values bound through prepare(); NULL literals for null fields.
-		$wpdb->query(
+		Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
-				"INSERT IGNORE INTO {$wpdb->prefix}optibehavior_visitors (" . implode( ', ', $columns ) . ') VALUES (' . implode( ', ', $placeholders ) . ')',
+				"INSERT IGNORE INTO " . Opti_Behavior_DB::table( 'visitors' ) . " (" . implode( ', ', $columns ) . ') VALUES (' . implode( ', ', $placeholders ) . ')',
 				$values
 			)
 		);
@@ -1259,7 +1265,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	 */
 	private function ensure_pageview_exists( $session_id, $visitor_id, $page_id, $url, $title, $is_navigation_event = true ) {
 		global $wpdb;
-		$pageviews_table = "{$wpdb->prefix}optibehavior_pageviews";
+		$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 
 		// Keep sessions.exit_page current: every call to this method (navigation,
 		// recorder page-load, heartbeat touch) means the visitor is on $url RIGHT
@@ -1284,7 +1290,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			$cutoff = gmdate( 'Y-m-d H:i:s', strtotime( current_time( 'mysql' ) ) - 5 );
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$recent_id = $wpdb->get_var( $wpdb->prepare(
+			$recent_id = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 				"SELECT id FROM {$pageviews_table}
 				 WHERE session_id = %s AND page_id = %d
 				   AND view_time >= %s
@@ -1295,7 +1301,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			) );
 
 			if ( $recent_id ) {
-				$wpdb->update(
+				Opti_Behavior_DB::db()->update(
 					$pageviews_table,
 					array( 'view_time' => current_time( 'mysql' ) ),
 					array( 'id' => $recent_id ),
@@ -1310,7 +1316,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			// session+page if one exists; only fall through to INSERT when none
 			// exists at all yet (safety net for a missed navigation event).
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$latest_id = $wpdb->get_var( $wpdb->prepare(
+			$latest_id = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 				"SELECT id FROM {$pageviews_table}
 				 WHERE session_id = %s AND page_id = %d
 				 ORDER BY id DESC LIMIT 1",
@@ -1319,7 +1325,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			) );
 
 			if ( $latest_id ) {
-				$wpdb->update(
+				Opti_Behavior_DB::db()->update(
 					$pageviews_table,
 					array( 'view_time' => current_time( 'mysql' ) ),
 					array( 'id' => $latest_id ),
@@ -1331,7 +1337,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		// Create new pageview with scroll depth of 0 (will be updated by JavaScript tracking)
-		$wpdb->insert(
+		Opti_Behavior_DB::db()->insert(
 			$pageviews_table,
 			array(
 				'session_id'  => $session_id,
@@ -1350,8 +1356,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// within a session are reflected in the "Page Views" KPI / pages-per-session
 		// metrics, matching how Top Pages already counts rows from this table.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$wpdb->query( $wpdb->prepare(
-			"UPDATE {$wpdb->prefix}optibehavior_sessions SET page_views = (
+		Opti_Behavior_DB::db()->query( $wpdb->prepare(
+			"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . " SET page_views = (
 				SELECT COUNT(*) FROM {$pageviews_table} WHERE session_id = %s
 			) WHERE id = %s",
 			$session_id,
@@ -1364,8 +1370,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// session-continue path, which incremented page_views without ever
 		// touching is_bounce.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$wpdb->query( $wpdb->prepare(
-			"UPDATE {$wpdb->prefix}optibehavior_sessions SET is_bounce = 0 WHERE id = %s AND page_views > 1",
+		Opti_Behavior_DB::db()->query( $wpdb->prepare(
+			"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . " SET is_bounce = 0 WHERE id = %s AND page_views > 1",
 			$session_id
 		) );
 
@@ -1406,7 +1412,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			return;
 		}
 
-		$pageviews_table = "{$wpdb->prefix}optibehavior_pageviews";
+		$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 
 		// Mid-upgrade installs may not have the column yet: degrade, never error.
 		// Mirrors the column_exists() guards the Smart Insights readers already use.
@@ -1415,7 +1421,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$latest_id = $wpdb->get_var( $wpdb->prepare(
+		$latest_id = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT id FROM {$pageviews_table}
 			 WHERE session_id = %s
 			 ORDER BY view_time DESC, id DESC
@@ -1431,7 +1437,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// only the latest row plus whatever row currently holds the flag, and rides
 		// the existing session_id index.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$wpdb->query( $wpdb->prepare(
+		Opti_Behavior_DB::db()->query( $wpdb->prepare(
 			"UPDATE {$pageviews_table}
 			 SET exit_page = CASE WHEN id = %d THEN 1 ELSE 0 END
 			 WHERE session_id = %s AND ( id = %d OR exit_page = 1 )",
@@ -1457,11 +1463,11 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema probe, cached for the request.
-		$this->pageviews_exit_flag_supported = (bool) $wpdb->get_var(
+		$this->pageviews_exit_flag_supported = (bool) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s',
-				DB_NAME,
-				$wpdb->prefix . 'optibehavior_pageviews',
+				Opti_Behavior_DB::name(),
+				Opti_Behavior_DB::table( 'pageviews' ),
 				'exit_page'
 			)
 		);
@@ -1492,8 +1498,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$wpdb->query( $wpdb->prepare(
-			"UPDATE {$wpdb->prefix}optibehavior_sessions
+		Opti_Behavior_DB::db()->query( $wpdb->prepare(
+			"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . "
 			 SET exit_page = %s
 			 WHERE id = %s AND ( exit_page IS NULL OR exit_page != %s )",
 			$url,
@@ -1768,8 +1774,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 						'file_size'      => strlen( json_encode( $data['recording'] ) ),
 					);
 
-					$wpdb->insert(
-						"{$wpdb->prefix}optibehavior_recordings",
+					Opti_Behavior_DB::db()->insert(
+						Opti_Behavior_DB::table( 'recordings' ),
 						$recording_data,
 						array( '%s', '%d', '%s', '%s', '%d', '%d' )
 					);
@@ -1877,9 +1883,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				break;
 		}
 
-		$visitor_total = (int) $wpdb->get_var(
+		$visitor_total = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(DISTINCT visitor_id) FROM {$wpdb->prefix}optibehavior_sessions WHERE start_time BETWEEN %s AND %s AND visitor_id IS NOT NULL AND visitor_id != ''",
+				"SELECT COUNT(DISTINCT visitor_id) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE start_time BETWEEN %s AND %s AND visitor_id IS NOT NULL AND visitor_id != ''",
 				$range_start,
 				$range_end
 			)
@@ -1915,8 +1921,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				END
 			) as total_pageviews,
 			COALESCE(AVG(pvc.avg_time_on_page), 0) as avg_time_on_page
-		FROM {$wpdb->prefix}optibehavior_visitors v
-		LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON v.id = s.visitor_id AND ";
+		FROM " . Opti_Behavior_DB::table( 'visitors' ) . " v
+		LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON v.id = s.visitor_id AND ";
 
 		// Add date condition based on validated period
 		switch ( $period ) {
@@ -1973,7 +1979,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				session_id,
 				COUNT(*) AS pageview_count,
 				AVG(time_on_page) AS avg_time_on_page
-			FROM {$wpdb->prefix}optibehavior_pageviews
+			FROM " . Opti_Behavior_DB::table( 'pageviews' ) . "
 			WHERE view_time BETWEEN '" . esc_sql( $range_start ) . "' AND '" . esc_sql( $range_end ) . "'
 			GROUP BY session_id
 		) pvc ON pvc.session_id = s.id
@@ -1986,7 +1992,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		LIMIT " . (int) $row_limit;
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL built from whitelisted period values only, custom dates use $wpdb->prepare(), no user input interpolated
-		$results = $wpdb->get_results( $sql );
+		$results = Opti_Behavior_DB::db()->get_results( $sql );
 
 		$debug_manager = $this->core->get_debug_manager();
 		if ( $debug_manager ) {
@@ -2102,15 +2108,15 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// Backfill missing pageview times: next-pageview gap, session-end
 		// fallback for the last pageview only, 1800s cap, positive values only.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names from $wpdb->prefix, no user input
-		$wpdb->query(
-			"UPDATE {$wpdb->prefix}optibehavior_pageviews pv
+		Opti_Behavior_DB::db()->query(
+			"UPDATE " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
 			JOIN (
 				SELECT p.id,
 					LEAST(1800, TIMESTAMPDIFF(SECOND, p.view_time,
 						COALESCE(
 							(
 								SELECT MIN(n.view_time)
-								FROM {$wpdb->prefix}optibehavior_pageviews n
+								FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " n
 								WHERE n.session_id = p.session_id
 								AND n.session_id <> ''
 								AND n.view_time > p.view_time
@@ -2118,15 +2124,15 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 							s.end_time
 						)
 					)) AS derived_time
-				FROM {$wpdb->prefix}optibehavior_pageviews p
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON p.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " p
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON p.session_id = s.id
 				WHERE p.time_on_page = 0 AND p.session_id <> ''
 			) x ON x.id = pv.id
 			SET pv.time_on_page = x.derived_time
 			WHERE x.derived_time > 0"
 		);
 
-		$affected_rows = $wpdb->rows_affected;
+		$affected_rows = Opti_Behavior_DB::db()->rows_affected;
 
 		wp_send_json_success( array( 'updated_rows' => $affected_rows ) );
 	}
@@ -2619,8 +2625,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		// Check if visitor exists
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$existing_visitor = $wpdb->get_row( $wpdb->prepare(
-			"SELECT * FROM {$wpdb->prefix}optibehavior_visitors WHERE id = %s",
+		$existing_visitor = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+			"SELECT * FROM " . Opti_Behavior_DB::table( 'visitors' ) . " WHERE id = %s",
 			$visitor_id
 		) );
 
@@ -2675,8 +2681,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				$update_format[]         = '%s';
 			}
 
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_visitors",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'visitors' ),
 				$update_data,
 				array( 'id' => $visitor_id ),
 				$update_format,
@@ -2684,8 +2690,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			);
 		} else {
 			// Insert new visitor
-			$visitor_inserted = $wpdb->insert(
-				"{$wpdb->prefix}optibehavior_visitors",
+			$visitor_inserted = Opti_Behavior_DB::db()->insert(
+				Opti_Behavior_DB::table( 'visitors' ),
 				$visitor_data,
 				array( '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
 			);
@@ -2698,8 +2704,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			// existing-visitor path instead of treating the visitor as new.
 			if ( false === $visitor_inserted ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-				$existing_visitor = $wpdb->get_row( $wpdb->prepare(
-					"SELECT * FROM {$wpdb->prefix}optibehavior_visitors WHERE id = %s",
+				$existing_visitor = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+					"SELECT * FROM " . Opti_Behavior_DB::table( 'visitors' ) . " WHERE id = %s",
 					$visitor_id
 				) );
 				if ( $existing_visitor ) {
@@ -2725,8 +2731,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		// Check if session already exists
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$existing_session = $wpdb->get_row( $wpdb->prepare(
-			"SELECT * FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+		$existing_session = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+			"SELECT * FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 			$session_id
 		) );
 
@@ -2755,8 +2761,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				$update_formats[]       = '%d';
 			}
 
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_sessions",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'sessions' ),
 				$update_data,
 				array( 'id' => $session_id ),
 				$update_formats,
@@ -2795,8 +2801,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				$session_formats[]        = '%s';
 			}
 
-			$session_inserted = $wpdb->insert(
-				"{$wpdb->prefix}optibehavior_sessions",
+			$session_inserted = Opti_Behavior_DB::db()->insert(
+				Opti_Behavior_DB::table( 'sessions' ),
 				$session_data,
 				$session_formats
 			);
@@ -2816,15 +2822,15 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			$session_race_lost = false;
 			if ( false === $session_inserted ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-				$session_race_lost = (bool) $wpdb->get_var( $wpdb->prepare(
-					"SELECT id FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+				$session_race_lost = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+					"SELECT id FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 					$session_id
 				) );
 				if ( $session_race_lost ) {
 					$debug_manager->log( 'Session insert lost a concurrent-start race; row already exists: ' . $session_id, 'debug', 'ajax' );
 				} else {
 					$debug_manager->log(
-						'Session insert FAILED for ' . $session_id . '. DB error: ' . $wpdb->last_error,
+						'Session insert FAILED for ' . $session_id . '. DB error: ' . Opti_Behavior_DB::db()->last_error,
 						'error',
 						'ajax'
 					);
@@ -2850,8 +2856,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			// this session — do not double-increment.
 			if ( $existing_visitor && ! $session_race_lost ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
-				$wpdb->query( $wpdb->prepare(
-					"UPDATE {$wpdb->prefix}optibehavior_visitors SET visit_count = visit_count + 1 WHERE id = %s",
+				Opti_Behavior_DB::db()->query( $wpdb->prepare(
+					"UPDATE " . Opti_Behavior_DB::table( 'visitors' ) . " SET visit_count = visit_count + 1 WHERE id = %s",
 					$visitor_id
 				) );
 			}
@@ -2871,9 +2877,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// `automated`, never reclassified, even with a referrer (OPT-562).
 		if ( ! empty( $data['webdriver'] ) && Opti_Behavior_Ingest_Gate::automated_detection_enabled() ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics session classification on a fixed plugin table.
-			$wpdb->query(
+			Opti_Behavior_DB::db()->query(
 				$wpdb->prepare(
-					"UPDATE {$wpdb->prefix}optibehavior_sessions SET traffic_type = 'automated', spam_reason = 'webdriver' WHERE id = %s AND (traffic_type IS NULL OR traffic_type IN ('', 'human', 'spam'))",
+					"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . " SET traffic_type = 'automated', spam_reason = 'webdriver' WHERE id = %s AND (traffic_type IS NULL OR traffic_type IN ('', 'human', 'spam'))",
 					$session_id
 				)
 			);
@@ -2929,14 +2935,14 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				// Update bounce status: if page_views > 1, it's not a bounce
 				// This ensures bounce is correctly set to 0 when user views multiple pages
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-				$updated_page_views = $wpdb->get_var( $wpdb->prepare(
-					"SELECT page_views FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+				$updated_page_views = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+					"SELECT page_views FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 					$session_id
 				) );
 
 				if ( $updated_page_views > 1 ) {
-					$wpdb->update(
-						"{$wpdb->prefix}optibehavior_sessions",
+					Opti_Behavior_DB::db()->update(
+						Opti_Behavior_DB::table( 'sessions' ),
 						array( 'is_bounce' => 0 ),
 						array( 'id' => $session_id ),
 						array( '%d' ),
@@ -3007,23 +3013,23 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 					);
 
 					// Save click data to database for session recording
-					$result = $wpdb->insert(
-						"{$wpdb->prefix}optibehavior_events",
+					$result = Opti_Behavior_DB::db()->insert(
+						Opti_Behavior_DB::table( 'events' ),
 						$click_data,
 						array( '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%f', '%f', '%d', '%d', '%s', '%s', '%s', '%s' )
 					);
 
 					if ( $result === false ) {
-						$debug_manager->log( 'Click event insert failed - Error: ' . $wpdb->last_error, 'error', 'ajax' );
-						$debug_manager->log( 'Failed query: ' . $wpdb->last_query, 'error', 'ajax' );
+						$debug_manager->log( 'Click event insert failed - Error: ' . Opti_Behavior_DB::db()->last_error, 'error', 'ajax' );
+						$debug_manager->log( 'Failed query: ' . Opti_Behavior_DB::db()->last_query, 'error', 'ajax' );
 					} else {
-						$debug_manager->log( 'Click event recorded successfully - ID: ' . $wpdb->insert_id . ' X:' . $click_data['x'] . ' Y:' . $click_data['y'] . ' Event:' . $event_type, 'debug', 'ajax' );
+						$debug_manager->log( 'Click event recorded successfully - ID: ' . Opti_Behavior_DB::db()->insert_id . ' X:' . $click_data['x'] . ' Y:' . $click_data['y'] . ' Event:' . $event_type, 'debug', 'ajax' );
 
 						// Increment events_count in sessions table for proper tracking
 						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-						$wpdb->query(
+						Opti_Behavior_DB::db()->query(
 							$wpdb->prepare(
-								"UPDATE {$wpdb->prefix}optibehavior_sessions SET events_count = events_count + 1 WHERE id = %s",
+								"UPDATE " . Opti_Behavior_DB::table( 'sessions' ) . " SET events_count = events_count + 1 WHERE id = %s",
 								$session_id
 							)
 						);
@@ -3052,8 +3058,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 					// If user scrolled more than 25%, consider it engagement - not a bounce
 					if ( $scroll_depth > 25 ) {
-						$wpdb->update(
-							"{$wpdb->prefix}optibehavior_sessions",
+						Opti_Behavior_DB::db()->update(
+							Opti_Behavior_DB::table( 'sessions' ),
 							array( 'is_bounce' => 0 ),
 							array( 'id' => $session_id ),
 							array( '%d' ),
@@ -3063,8 +3069,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 					}
 
 					// Update the pageview record with the latest scroll depth
-					$wpdb->update(
-						"{$wpdb->prefix}optibehavior_pageviews",
+					Opti_Behavior_DB::db()->update(
+						Opti_Behavior_DB::table( 'pageviews' ),
 						array( 'scroll_depth' => intval( $scroll_depth ) ),
 						array(
 							'session_id' => $session_id,
@@ -3090,14 +3096,14 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				// Fallback: calculate duration from database timestamps if JS data is missing or unrealistic
 				if ( $duration <= 0 || $duration > 7200 ) { // If no duration or > 2 hours (unrealistic)
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-					$session_start = $wpdb->get_var( $wpdb->prepare(
-						"SELECT start_time FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+					$session_start = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+						"SELECT start_time FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 						$session_id
 					) );
 
 					if ( $session_start ) {
 						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics queries.
-						$duration = intval( $wpdb->get_var( $wpdb->prepare(
+						$duration = intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 							"SELECT TIMESTAMPDIFF(SECOND, %s, NOW())",
 							$session_start
 						) ) );
@@ -3108,9 +3114,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				}
 
 				$stored_duration = intval(
-					$wpdb->get_var(
+					Opti_Behavior_DB::db()->get_var(
 						$wpdb->prepare(
-							"SELECT COALESCE(duration, 0) FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+							"SELECT COALESCE(duration, 0) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 							$session_id
 						)
 					)
@@ -3123,8 +3129,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 				// Get the page_views count from the session record
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-				$pageview_count = $wpdb->get_var( $wpdb->prepare(
-					"SELECT page_views FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+				$pageview_count = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+					"SELECT page_views FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 					$session_id
 				) );
 
@@ -3135,8 +3141,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 				// once and scrolled < 25% now correctly stays a bounce.
 				// First, check current bounce status to preserve engagement flags
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-				$current_bounce = $wpdb->get_var( $wpdb->prepare(
-					"SELECT is_bounce FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+				$current_bounce = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+					"SELECT is_bounce FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 					$session_id
 				) );
 
@@ -3164,8 +3170,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 					$session_end_update['is_bounce'] = 0;
 					$session_end_formats[]           = '%d';
 				}
-				$wpdb->update(
-					"{$wpdb->prefix}optibehavior_sessions",
+				Opti_Behavior_DB::db()->update(
+					Opti_Behavior_DB::table( 'sessions' ),
 					$session_end_update,
 					array( 'id' => $session_id ),
 					$session_end_formats,
@@ -3185,8 +3191,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 							$has_recent_outbound = 0;
 							for ( $attempt = 0; $attempt < 20; $attempt++ ) { // up to ~2s total
 								// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-								$has_recent_outbound = intval( $wpdb->get_var( $wpdb->prepare(
-									"SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_outbound_clicks WHERE session_id = %s AND page_id = %d AND created_at >= DATE_SUB(NOW(), INTERVAL 10 MINUTE)",
+								$has_recent_outbound = intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+									"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'outbound_clicks' ) . " WHERE session_id = %s AND page_id = %d AND created_at >= DATE_SUB(NOW(), INTERVAL 10 MINUTE)",
 									$session_id,
 									$page_id_for_exit
 								) ) );
@@ -3198,14 +3204,14 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 							if ( $has_recent_outbound === 0 ) {
 								// De-duplicate: avoid inserting multiple 'Left page' rows for same session+page within 2 minutes
 								// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-								$has_recent_left = intval( $wpdb->get_var( $wpdb->prepare(
-									"SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_outbound_clicks WHERE session_id = %s AND page_id = %d AND target_url = 'Left page' AND created_at >= DATE_SUB(NOW(), INTERVAL 2 MINUTE)",
+								$has_recent_left = intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+									"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'outbound_clicks' ) . " WHERE session_id = %s AND page_id = %d AND target_url = 'Left page' AND created_at >= DATE_SUB(NOW(), INTERVAL 2 MINUTE)",
 									$session_id,
 									$page_id_for_exit
 								) ) );
 								if ( $has_recent_left === 0 ) {
-									$wpdb->insert(
-										"{$wpdb->prefix}optibehavior_outbound_clicks",
+									Opti_Behavior_DB::db()->insert(
+										Opti_Behavior_DB::table( 'outbound_clicks' ),
 										array(
 											'session_id'  => $session_id,
 											'page_id'     => $page_id_for_exit,
@@ -3271,8 +3277,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			'view_time'  => current_time( 'mysql' ),
 		);
 
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_pageviews",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'pageviews' ),
 			$pageview_data,
 			array( '%s', '%s', '%d', '%s', '%s', '%s' )
 		);
@@ -3658,8 +3664,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		// Ensure session exists before updating
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$session_exists = $wpdb->get_var( $wpdb->prepare(
-			"SELECT id FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+		$session_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+			"SELECT id FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 			$session_id
 		) );
 
@@ -3669,9 +3675,9 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		$stored_duration = intval(
-			$wpdb->get_var(
+			Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
-					"SELECT COALESCE(duration, 0) FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+					"SELECT COALESCE(duration, 0) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 					$session_id
 				)
 			)
@@ -3697,8 +3703,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// the freshly-written duration. Doing it here on a raw, heatmap-events-only
 		// click count is exactly the premature/transient window that flagged genuine
 		// engaged sessions as spam before their click events flushed.
-		$result = $wpdb->update(
-			"{$wpdb->prefix}optibehavior_sessions",
+		$result = Opti_Behavior_DB::db()->update(
+			Opti_Behavior_DB::table( 'sessions' ),
 			$update_data,
 			array( 'id' => $session_id ),
 			$format_array,
@@ -3752,8 +3758,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// only advance the values, never regress. Writing time_on_page here is what makes
 		// repository avg_time (AVG(NULLIF(pv.time_on_page,0)), human/spam-excluded) non-zero
 		// for pages tracked after this change; historic rows keep 0 and drop out of the avg.
-		$scroll_result = $wpdb->query( $wpdb->prepare(
-			"UPDATE {$wpdb->prefix}optibehavior_pageviews
+		$scroll_result = Opti_Behavior_DB::db()->query( $wpdb->prepare(
+			"UPDATE " . Opti_Behavior_DB::table( 'pageviews' ) . "
 			 SET scroll_depth = GREATEST(scroll_depth, %d),
 			     time_on_page = GREATEST(COALESCE(time_on_page, 0), %d)
 			 WHERE session_id = %s AND page_id = %d",
@@ -3763,7 +3769,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			$page_id
 		) );
 
-		$debug_manager->log( "Scroll depth update result: rows affected: " . $wpdb->rows_affected, 'info', 'ajax' );
+		$debug_manager->log( "Scroll depth update result: rows affected: " . Opti_Behavior_DB::db()->rows_affected, 'info', 'ajax' );
 		$debug_manager->log( "Heartbeat completed - Session duration: {$duration}s, Scroll depth: {$scroll_depth}%", 'info', 'ajax' );
 
 		wp_send_json_success( array(
@@ -3828,12 +3834,12 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		global $wpdb;
-		$visitors_table = esc_sql( $wpdb->prefix . 'optibehavior_visitors' );
+		$visitors_table = esc_sql( Opti_Behavior_DB::table( 'visitors' ) );
 
 		// Reset country data to NULL for all visitors
 		// This allows the system to re-detect countries on next visit
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix with hardcoded suffix, properly escaped with esc_sql()
-		$result = $wpdb->query(
+		$result = Opti_Behavior_DB::db()->query(
 			"UPDATE {$visitors_table} SET country = NULL, country_name = NULL WHERE country IS NOT NULL"
 		);
 
@@ -3897,12 +3903,12 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		global $wpdb;
-		$visitors_table = esc_sql( $wpdb->prefix . 'optibehavior_visitors' );
+		$visitors_table = esc_sql( Opti_Behavior_DB::table( 'visitors' ) );
 		$batch_size = isset( $_POST['batch_size'] ) ? min( absint( wp_unslash( $_POST['batch_size'] ) ), 500 ) : 100;
 
 		// Get visitors with NULL country that have a timezone stored
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics backfill query; table name from $wpdb->prefix.
-		$visitors = $wpdb->get_results( $wpdb->prepare(
+		$visitors = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT id, timezone FROM {$visitors_table}
 			WHERE (country IS NULL OR country = '' OR country = 'UN')
 			ORDER BY last_visit DESC
@@ -3923,8 +3929,8 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 			if ( ! empty( $country ) ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics backfill update; table name from $wpdb->prefix.
-				$wpdb->update(
-					$wpdb->prefix . 'optibehavior_visitors',
+				Opti_Behavior_DB::db()->update(
+					Opti_Behavior_DB::table( 'visitors' ),
 					array(
 						'country'      => $country,
 						'country_name' => $country_name,
@@ -3941,7 +3947,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		// Count total remaining visitors with NULL country
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics count query; table name from $wpdb->prefix.
-		$remaining = $wpdb->get_var(
+		$remaining = Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(*) FROM {$visitors_table} WHERE country IS NULL OR country = '' OR country = 'UN'"
 		);
 
@@ -3969,6 +3975,100 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	}
 
 	/**
+	 * Shared guard of the three "Reclaim disk space" endpoints (OPT-3721).
+	 *
+	 * Same nonce / action pair as the optimization button next to them, so the
+	 * Storage screen keeps one nonce.
+	 *
+	 * @return void Sends a JSON error and exits when the request is refused.
+	 */
+	private function guard_reclaim_space_request() {
+		if ( ! check_ajax_referer( 'opti_behavior_db_optimization', 'nonce', false ) ) {
+			wp_send_json_error( array(
+				'message' => __( 'Security check failed. Please refresh the page and try again.', 'opti-behavior' ),
+			) );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array(
+				'message' => __( 'You do not have permission to perform this action.', 'opti-behavior' ),
+			) );
+		}
+
+		if ( ! class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ) {
+			wp_send_json_error( array(
+				'message' => __( 'Disk space reclaim is not available on this install.', 'opti-behavior' ),
+			) );
+		}
+	}
+
+	/**
+	 * What the Storage screen shows: reclaimable space per table, free disk
+	 * space, and the progress of a running rebuild (OPT-3721).
+	 *
+	 * @since 1.11.2
+	 */
+	public function ajax_reclaim_space_status() {
+		$this->guard_reclaim_space_request();
+		wp_send_json_success( Opti_Behavior_DB_Space_Reclaim::status() );
+	}
+
+	/**
+	 * Queue the rebuild of one table (or of every eligible table) and let the
+	 * background run do it — never the admin request (OPT-3721).
+	 *
+	 * @since 1.11.2
+	 */
+	public function ajax_reclaim_space_start() {
+		$this->guard_reclaim_space_request();
+
+		// One comma-separated scalar, not an array: a table name never holds a
+		// comma, and the whole value is sanitized in one go.
+		$raw = isset( $_POST['tables'] ) ? sanitize_text_field( wp_unslash( $_POST['tables'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked in guard_reclaim_space_request().
+
+		$tables = array();
+		foreach ( explode( ',', $raw ) as $name ) {
+			$name = trim( $name );
+			if ( '' !== $name ) {
+				$tables[] = $name;
+			}
+		}
+
+		$disk_ack = isset( $_POST['disk_ack'] ) && '1' === sanitize_text_field( wp_unslash( $_POST['disk_ack'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- checked in guard_reclaim_space_request().
+
+		$queued = Opti_Behavior_DB_Space_Reclaim::request_reclaim( $tables, $disk_ack );
+		$status = Opti_Behavior_DB_Space_Reclaim::status();
+
+		wp_send_json_success( array_merge( $status, $queued ) );
+	}
+
+	/**
+	 * Stop what has not started yet. The table being rebuilt right now keeps
+	 * going: an ALTER cannot be cancelled safely (OPT-3721).
+	 *
+	 * @since 1.11.2
+	 */
+	public function ajax_reclaim_space_cancel() {
+		$this->guard_reclaim_space_request();
+
+		$cancel = Opti_Behavior_DB_Space_Reclaim::cancel();
+		$status = Opti_Behavior_DB_Space_Reclaim::status();
+
+		wp_send_json_success( array_merge(
+			$status,
+			array(
+				'message' => '' !== $cancel['running']
+					? sprintf(
+						/* translators: %s: database table name */
+						__( 'Stopped. The rebuild of %s already started and finishes on its own.', 'opti-behavior' ),
+						$cancel['running']
+					)
+					: __( 'Stopped. Nothing else will be rebuilt.', 'opti-behavior' ),
+			)
+		) );
+	}
+
+	/**
 	 * AJAX handler for database optimization.
 	 *
 	 * Clears redundant metadata columns from recordings and session_pages tables.
@@ -3992,15 +4092,15 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 
 		global $wpdb;
 
-		$recordings_table = $wpdb->prefix . 'optibehavior_recordings';
-		$session_pages_table = $wpdb->prefix . 'optibehavior_session_pages';
+		$recordings_table = Opti_Behavior_DB::table( 'recordings' );
+		$session_pages_table = Opti_Behavior_DB::table( 'session_pages' );
 
 		$total_cleaned = 0;
 
 		// Clear redundant columns from recordings table
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Direct query required for bulk update optimization
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$recordings_result = $wpdb->query(
+		$recordings_result = Opti_Behavior_DB::db()->query(
 			"UPDATE {$recordings_table} SET
 				device_type = NULL,
 				browser = NULL,
@@ -4023,7 +4123,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// Clear redundant columns from session_pages table
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Direct query required for bulk update optimization
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$session_pages_result = $wpdb->query(
+		$session_pages_result = Opti_Behavior_DB::db()->query(
 			"UPDATE {$session_pages_table} SET
 				device_type = NULL,
 				browser = NULL,

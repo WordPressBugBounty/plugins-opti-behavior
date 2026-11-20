@@ -564,13 +564,13 @@ class Opti_Behavior_Smart_Insights_Sensors {
 	private static function has_heatmap_data( $context ) {
 		global $wpdb;
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_daily';
+		$table = Opti_Behavior_DB::table( 'heatmap_daily' );
 		if ( ! self::table_exists( $table ) ) {
 			return false;
 		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Existence probe on a plugin table (name built from $wpdb->prefix); result cached by the caller's transient.
-		$found = $wpdb->get_var(
+		$found = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT 1 FROM {$table} WHERE day >= %s AND day <= %s LIMIT 1",
 				$context['date_from'],
@@ -590,13 +590,13 @@ class Opti_Behavior_Smart_Insights_Sensors {
 	private static function count_active_funnels() {
 		global $wpdb;
 
-		$table = $wpdb->prefix . 'opti_behavior_funnels';
+		$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		if ( ! self::table_exists( $table ) ) {
 			return 0;
 		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Row count on a plugin table (name built from $wpdb->prefix); result cached by the caller's transient.
-		$count = $wpdb->get_var(
+		$count = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM {$table} WHERE status = %s",
 				'active'
@@ -617,7 +617,7 @@ class Opti_Behavior_Smart_Insights_Sensors {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema probe; result cached by the caller's transient.
-		return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+		return $table === Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 	}
 
 	/**

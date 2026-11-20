@@ -321,8 +321,8 @@ function opti_behavior_get_settings_tooltips() {
 		),
 		'file_storage' => array(
 			'title'   => __( 'File Storage', 'opti-behavior' ),
-			'content' => __( 'Shows where heatmap screenshots and recordings are stored, and how much space they\'re using.', 'opti-behavior' ),
-			'simple'  => __( 'Where pictures and recordings of your heatmaps are saved.', 'opti-behavior' ),
+			'content' => __( 'Disk space used by the plugin data folder wp-content/uploads/opti-behavior-data: heatmap click, move and scroll data, session recordings and Page X-Ray screenshots (Pro), the country database, and the restorable _orphaned archive of heatmaps already removed from the reports. Data Retention archives or deletes files older than your file window, and archived folders are deleted later by the archive purge, so this figure can stay high for a while after a cleanup. The Danger Zone card deletes the archive right away.', 'opti-behavior' ),
+			'simple'  => __( 'Disk space of the heatmap, recording and screenshot files saved in your uploads folder, including old data still kept so you can restore it.', 'opti-behavior' ),
 		),
 
 		// Traffic Classification Settings

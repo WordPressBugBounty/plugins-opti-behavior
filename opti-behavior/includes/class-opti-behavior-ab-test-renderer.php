@@ -485,8 +485,8 @@ class Opti_Behavior_AB_Test_Renderer {
 		$tests     = wp_cache_get( $cache_key, 'opti_behavior_ab' );
 
 		if ( false === $tests ) {
-			$table = esc_sql( $wpdb->prefix . 'optibehavior_ab_tests' );
-			$tests = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+			$table = esc_sql( Opti_Behavior_DB::table( 'ab_tests' ) );
+			$tests = Opti_Behavior_DB::db()->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 				$wpdb->prepare(
 					"SELECT id, target_url FROM {$table} WHERE status = %s AND test_type = %s ORDER BY id ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 					'applied',
@@ -1480,6 +1480,14 @@ class Opti_Behavior_AB_Test_Renderer {
 		// on goal-only pages, otherwise a first-time visitor landing directly
 		// on the goal URL would be assigned a variant they never saw, which
 		// would inflate the variant audience and corrupt conversion math.
+		// OPT-3242: the goals of every running test in ONE query, instead of one
+		// query per test inside the loop below.
+		$opti_behavior_goal_ids = array();
+		foreach ( $all_active as $opti_behavior_goal_test ) {
+			$opti_behavior_goal_ids[] = (int) $opti_behavior_goal_test->id;
+		}
+		Opti_Behavior_AB_Test_Database::prime_goals_cache( $opti_behavior_goal_ids );
+
 		foreach ( $all_active as $opti_behavior_goal_test ) {
 			// Skip tests already matched above.
 			$opti_behavior_already_matched = false;

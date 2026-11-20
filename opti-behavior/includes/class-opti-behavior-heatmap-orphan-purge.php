@@ -165,6 +165,21 @@ class Opti_Behavior_Heatmap_Orphan_Purge {
 	}
 
 	/**
+	 * Whether this tick must stop (time, memory or server load) — OPT-3278.
+	 *
+	 * @since 2026-11-11
+	 * @param float $deadline Monotonic deadline of the tick.
+	 * @return bool
+	 */
+	private function tick_budget_spent( $deadline ) {
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			return Opti_Behavior_Background_Budget::should_stop( $deadline );
+		}
+
+		return microtime( true ) >= (float) $deadline;
+	}
+
+	/**
 	 * Run ONE batched tick of the retention purge.
 	 *
 	 * A fresh pass (empty cursor) resets the pass counters; continuations
@@ -280,8 +295,12 @@ class Opti_Behavior_Heatmap_Orphan_Purge {
 
 			$last_processed = $cursor;
 
+			$deadline = $start + $budget;
+
 			foreach ( $batch as $name ) {
-				if ( $tick['scanned'] > 0 && ( microtime( true ) - $start ) >= $budget ) {
+				// OPT-3278: the shared background budget also stops the tick when
+				// memory is tight or the server load is high, not only on time.
+				if ( $tick['scanned'] > 0 && $this->tick_budget_spent( $deadline ) ) {
 					break; // Budget spent — continuation resumes from the cursor.
 				}
 

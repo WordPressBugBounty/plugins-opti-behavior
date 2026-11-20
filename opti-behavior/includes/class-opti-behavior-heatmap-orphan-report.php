@@ -447,9 +447,9 @@ class Opti_Behavior_Heatmap_Orphan_Report {
 		}
 
 		global $wpdb;
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence guard; cron/CLI only.
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions_table ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions_table ) ) ) {
 			return array();
 		}
 

@@ -739,7 +739,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 						MAX(COALESCE(duration, 0)) AS duration,
 						SUM(CASE WHEN COALESCE(scroll_depth, 0) > 0 THEN 1 ELSE 0 END) AS scroll_count,
 						SUM(COALESCE(clicks_count, 0)) AS click_count
-					FROM {$wpdb->prefix}optibehavior_session_pages
+					FROM " . Opti_Behavior_DB::table( 'session_pages' ) . "
 					GROUP BY session_id
 				) {$page_alias} ON {$recording_session} = {$page_alias}.session_id
 				LEFT JOIN (
@@ -782,7 +782,8 @@ class Opti_Behavior_Stats_Spam_Filter {
 		$events_sql = Opti_Behavior_Heatmap_Engagement_Counters::session_counts_subquery_sql( true );
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Uses fixed plugin tables from $wpdb->prefix; $events_sql is a static fragment holding the 4th %s; session IDs are passed through placeholders.
-		$row = $wpdb->get_row(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					s.id,
@@ -802,10 +803,10 @@ class Opti_Behavior_Stats_Spam_Filter {
 					COALESCE(ev.scroll_count, 0) AS event_scroll_count,
 					COALESCE(ev.click_count, 0) AS event_click_count,
 					COALESCE(r.click_count, 0) AS recording_click_count
-				FROM {$wpdb->prefix}optibehavior_sessions s
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				LEFT JOIN (
 					SELECT session_id, MAX(COALESCE(duration, 0)) AS recording_duration, MAX(COALESCE(click_count, 0)) AS click_count
-					FROM {$wpdb->prefix}optibehavior_recordings
+					FROM " . Opti_Behavior_DB::table( 'recordings' ) . "
 					WHERE session_id = %s
 					GROUP BY session_id
 				) r ON s.id = r.session_id
@@ -816,7 +817,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 						MAX(COALESCE(duration, 0)) AS page_duration,
 						SUM(CASE WHEN COALESCE(scroll_depth, 0) > 0 THEN 1 ELSE 0 END) AS scroll_count,
 						SUM(COALESCE(clicks_count, 0)) AS click_count
-					FROM {$wpdb->prefix}optibehavior_session_pages
+					FROM " . Opti_Behavior_DB::table( 'session_pages' ) . "
 					WHERE session_id = %s
 					GROUP BY session_id
 				) sp ON s.id = sp.session_id
@@ -831,6 +832,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 				$session_id
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		if ( ! $row ) {
@@ -1083,10 +1085,10 @@ class Opti_Behavior_Stats_Spam_Filter {
 		$limit  = max( 1, (int) $args['limit'] );
 		$cursor = is_array( $args['cursor'] ) ? $args['cursor'] : null;
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Safety check before a data-repair scan.
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) !== $sessions ) {
+		if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) !== $sessions ) {
 			return array( 'processed' => 0, 'changed' => 0, 'done' => true, 'cursor' => null );
 		}
 
@@ -1109,7 +1111,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; the WHERE clause is literal SQL (hosts normalized to [a-z0-9.-]) plus %s/%d placeholders bound through $wpdb->prepare.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time data-repair scan; no caching needed.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, start_time FROM {$sessions} WHERE {$where} ORDER BY start_time DESC, id DESC LIMIT %d",
 				$params
@@ -1352,10 +1354,10 @@ class Opti_Behavior_Stats_Spam_Filter {
 		$scrolls    = isset( $thresholds['scrolls'] ) ? max( 0, (int) $thresholds['scrolls'] ) : self::min_scrolls_threshold();
 		$clicks     = isset( $thresholds['clicks'] ) ? max( 0, (int) $thresholds['clicks'] ) : self::min_clicks_threshold();
 
-		$sessions   = $wpdb->prefix . 'optibehavior_sessions';
-		$pages      = $wpdb->prefix . 'optibehavior_session_pages';
-		$recordings = $wpdb->prefix . 'optibehavior_recordings';
-		$events     = $wpdb->prefix . 'optibehavior_events';
+		$sessions   = Opti_Behavior_DB::table( 'sessions' );
+		$pages      = Opti_Behavior_DB::table( 'session_pages' );
+		$recordings = Opti_Behavior_DB::table( 'recordings' );
+		$events     = Opti_Behavior_DB::table( 'events' );
 
 		$in_sql    = '';
 		$in_values = array();
@@ -1438,7 +1440,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 		$values = array_merge( $values, array( $duration, $scrolls, $clicks ) );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin tables from $wpdb->prefix; every value (session ids, thresholds) is bound through $wpdb->prepare(); bulk classification write, caching not applicable.
-		$updated = $wpdb->query(
+		$updated = Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"UPDATE {$sessions} s
 				 LEFT JOIN ( {$event_sql} ) ev ON s.id = ev.session_id
@@ -1549,8 +1551,8 @@ class Opti_Behavior_Stats_Spam_Filter {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Intentional analytics session classification update on a fixed plugin table.
-		$wpdb->update(
-			$wpdb->prefix . 'optibehavior_sessions',
+		Opti_Behavior_DB::db()->update(
+			Opti_Behavior_DB::table( 'sessions' ),
 			array(
 				'traffic_type' => $new_type,
 				'spam_reason'  => $new_reason,
@@ -1717,11 +1719,11 @@ class Opti_Behavior_Stats_Spam_Filter {
 		$cursor      = is_array( $args['cursor'] ) ? $args['cursor'] : null;
 		$reason_like = sanitize_text_field( (string) $args['reason_like'] );
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 
 		// Guard: sessions table missing → nothing to repair.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Safety check before a data-repair scan.
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) !== $sessions ) {
+		if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) !== $sessions ) {
 			return array( 'processed' => 0, 'changed' => 0, 'done' => true, 'cursor' => null );
 		}
 
@@ -1753,7 +1755,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; the WHERE clause is composed of literal SQL plus %s/%d placeholders bound through $wpdb->prepare.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time data-repair scan; no caching needed.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, start_time FROM {$sessions} WHERE {$where} ORDER BY start_time DESC, id DESC LIMIT %d",
 				$params
@@ -1871,11 +1873,11 @@ class Opti_Behavior_Stats_Spam_Filter {
 			? $args['stale_before']
 			: gmdate( 'Y-m-d H:i:s', strtotime( current_time( 'mysql' ) ) - 30 * MINUTE_IN_SECONDS );
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 
 		// Guard: sessions table missing → nothing to sweep.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Safety check before a data-repair scan.
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) !== $sessions ) {
+		if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) !== $sessions ) {
 			return array( 'processed' => 0, 'changed' => 0, 'done' => true, 'cursor' => null );
 		}
 
@@ -1906,7 +1908,7 @@ class Opti_Behavior_Stats_Spam_Filter {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; the WHERE clause is composed of literal SQL plus %s/%d placeholders bound through $wpdb->prepare.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Data-repair sweep; no caching needed.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, start_time FROM {$sessions} WHERE {$where} ORDER BY start_time DESC, id DESC LIMIT %d",
 				$params
@@ -1920,7 +1922,24 @@ class Opti_Behavior_Stats_Spam_Filter {
 
 		$changed = 0;
 		$last    = $cursor;
+		// OPT-3409: this batch was bounded by ROWS only (100), never by time.
+		// Measured on the 3 GB copy (qa/opt3409/finalize-stale-profile.php):
+		// 0.0167 s per session on average, but 0.369 s for the worst one, so a
+		// batch can legitimately cost ~37 s — and wp-cron runs several hooks
+		// inside the same 120 s process. The deadline stops the batch BETWEEN
+		// two sessions (never inside one): the cursor is returned, the caller
+		// persists it and chains the continuation, so no session is skipped.
+		$deadline = class_exists( 'Opti_Behavior_Background_Budget' )
+			? Opti_Behavior_Background_Budget::deadline( 10 )
+			: microtime( true ) + 10;
+		$stopped  = false;
+		$scanned  = 0;
 		foreach ( $rows as $row ) {
+			if ( $scanned > 0 && microtime( true ) >= $deadline ) {
+				$stopped = true;
+				break;
+			}
+			++$scanned;
 			// Finalizing verdict: the session is over, no more evidence is coming
 			// through the normal lifecycle (late events still self-heal downward).
 			$res = self::classify_session( $row->id, array( 'allow_spam_verdict' => true ) );
@@ -1933,7 +1952,9 @@ class Opti_Behavior_Stats_Spam_Filter {
 			);
 		}
 
-		$done = count( $rows ) < $limit;
+		// A batch stopped by the deadline is never "done": the caller keeps the
+		// cursor and chains the remainder.
+		$done = ! $stopped && count( $rows ) < $limit;
 
 		// classify_session() already clears caches per flip; ensure a final clear
 		// on completion so any residual report transients are invalidated.
@@ -1942,7 +1963,8 @@ class Opti_Behavior_Stats_Spam_Filter {
 		}
 
 		return array(
-			'processed' => count( $rows ),
+			'processed' => $scanned,
+			'stopped'   => $stopped,
 			'changed'   => $changed,
 			'done'      => $done,
 			'cursor'    => $last,

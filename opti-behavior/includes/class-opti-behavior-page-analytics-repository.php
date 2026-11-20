@@ -68,12 +68,188 @@ final class Opti_Behavior_Page_Analytics_Repository {
 
 		$this->wpdb = $wpdb;
 		$this->tables = array(
-			'pages'     => $wpdb->prefix . 'optibehavior_pages',
-			'pageviews' => $wpdb->prefix . 'optibehavior_pageviews',
-			'sessions'  => $wpdb->prefix . 'optibehavior_sessions',
-			'visitors'  => $wpdb->prefix . 'optibehavior_visitors',
-			'events'    => $wpdb->prefix . 'optibehavior_events',
+			'pages'     => Opti_Behavior_DB::table( 'pages' ),
+			'pageviews' => Opti_Behavior_DB::table( 'pageviews' ),
+			'sessions'  => Opti_Behavior_DB::table( 'sessions' ),
+			'visitors'  => Opti_Behavior_DB::table( 'visitors' ),
+			'events'    => Opti_Behavior_DB::table( 'events' ),
 		);
+	}
+
+	/**
+	 * Time budget (ms) one metric query may hold the MySQL connection.
+	 *
+	 * OPT-3544: on a 3.6 GB `pageviews` table the X-Ray / bounce counts
+	 * (`COUNT(DISTINCT pv.session_id)` + the bounce count) ran 81 min then
+	 * 1 h 41 and were still running. A budget does not make them fast, it keeps
+	 * the screen answering (last counted figures, see metrics_once()) instead of
+	 * holding a connection for an hour. CLI and cron run unbudgeted: tests and
+	 * background passes must be allowed to finish.
+	 *
+	 * @since 1.11.1
+	 * @return int Milliseconds; 0 = no budget.
+	 */
+	private function metric_budget_ms() {
+		$cli = 'cli' === PHP_SAPI || ( defined( 'WP_CLI' ) && WP_CLI ) || ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() );
+		$ms  = $cli ? 0 : 20000;
+
+		/**
+		 * Filters the per-query budget of the page analytics repository.
+		 *
+		 * @since 1.11.1
+		 * @param int $ms Milliseconds; 0 = no budget.
+		 */
+		return max( 0, (int) apply_filters( 'opti_behavior_page_metrics_sql_budget_ms', $ms ) );
+	}
+
+	/**
+	 * Optimizer hint carrying that budget, to paste right after SELECT.
+	 *
+	 * MySQL 5.7.8+ reads `MAX_EXECUTION_TIME` and `INDEX`; MariaDB and MySQL 5.6
+	 * see a plain comment, and an index name missing on an old install only
+	 * raises a warning, so the hint is always safe. Every metric query filters
+	 * `pv.page_id IN (...)` + a `pv.view_time` range, which is exactly the
+	 * leading part of `idx_pv_page_time_sess` (page_id, view_time, session_id).
+	 *
+	 * @since 1.11.1
+	 * @param string $index Optional `INDEX()` body, e.g. 'pv idx_pv_page_time_sess'.
+	 * @return string Hint with a trailing space, or ''.
+	 */
+	private function metric_hint( $index = 'pv idx_pv_page_time_sess' ) {
+		$hints = array();
+		$ms    = $this->metric_budget_ms();
+		if ( $ms > 0 ) {
+			$hints[] = 'MAX_EXECUTION_TIME(' . $ms . ')';
+		}
+		if ( '' !== (string) $index ) {
+			$hints[] = 'INDEX(' . $index . ')';
+		}
+
+		return empty( $hints ) ? '' : '/*+ ' . implode( ' ', $hints ) . ' */ ';
+	}
+
+	/**
+	 * Whether the last query was stopped because it ran past its budget.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	private function metric_budget_exceeded() {
+		$error = (string) ( isset( $this->wpdb->last_error ) ? $this->wpdb->last_error : '' );
+
+		return '' !== $error && false !== stripos( $error, 'maximum statement execution time' );
+	}
+
+	/**
+	 * Compute one page's metric block at most once, whoever asks (OPT-3544).
+	 *
+	 * The QA load test saw the SAME metric query started three times in
+	 * parallel by three screens, 1-3 min apart, each running 15-18 min: nothing
+	 * made them share the work. Now the block is kept for every reader, ONE
+	 * process computes it (MySQL advisory lock) while the others wait and then
+	 * read that copy, and a run stopped by the SQL budget opens a cool-down so
+	 * every reload does not restart a hopeless query — the last block that was
+	 * really counted is served meanwhile. Off under CLI and cron: tests and
+	 * background passes must see live rows and must not queue behind each other.
+	 *
+	 * @since 1.11.1
+	 * @param string   $key     Cache key of this block.
+	 * @param callable $compute Returns the metric block.
+	 * @return array
+	 */
+	private function metrics_once( $key, $compute ) {
+		$default = 0 === $this->metric_budget_ms() ? 0 : 5 * MINUTE_IN_SECONDS;
+		/**
+		 * Filters how long a computed page metric block is reused. 0 = never.
+		 *
+		 * @since 1.11.1
+		 * @param int    $ttl Seconds.
+		 * @param string $key Cache key of the block.
+		 */
+		$ttl = max( 0, (int) apply_filters( 'opti_behavior_page_metrics_cache_ttl', $default, $key ) );
+		if ( 0 === $ttl ) {
+			return call_user_func( $compute );
+		}
+
+		$cached = get_transient( $key );
+		if ( is_array( $cached ) && isset( $cached['v'] ) && is_array( $cached['v'] ) ) {
+			return $cached['v'];
+		}
+
+		$kept = get_transient( $key . '_lg' );
+		$last = is_array( $kept ) && isset( $kept['v'] ) && is_array( $kept['v'] ) ? $kept['v'] : null;
+		if ( get_transient( $key . '_slow' ) ) {
+			// Cool-down: the last run was cut by its budget. Never restart it on
+			// every reload — serve the last counted block, or say "not counted".
+			return null !== $last ? $last : array(
+				'sessions'           => 0,
+				'metrics_incomplete' => true,
+			);
+		}
+
+		$has_lock = class_exists( 'Opti_Behavior_Heatmap_DB_Lock' );
+		$lock     = 'ob_pm_' . substr( md5( $key ), 0, 24 );
+		$wait     = max( 0, (int) apply_filters( 'opti_behavior_page_metrics_lock_wait', 20 ) );
+		$state    = $has_lock ? Opti_Behavior_Heatmap_DB_Lock::acquire( $lock, $wait ) : 'unsupported';
+		if ( $has_lock && Opti_Behavior_Heatmap_DB_Lock::BUSY === $state ) {
+			// Another process is on it and we waited for nothing: read what it
+			// wrote, never run the same count a second time.
+			$cached = get_transient( $key );
+			if ( is_array( $cached ) && isset( $cached['v'] ) && is_array( $cached['v'] ) ) {
+				return $cached['v'];
+			}
+			if ( null !== $last ) {
+				return $last;
+			}
+		}
+
+		try {
+			// The holder may have finished while we waited for the lock.
+			$cached = get_transient( $key );
+			if ( is_array( $cached ) && isset( $cached['v'] ) && is_array( $cached['v'] ) ) {
+				return $cached['v'];
+			}
+			$value = call_user_func( $compute );
+			if ( $this->metric_budget_exceeded() || ( is_array( $value ) && ! empty( $value['metrics_incomplete'] ) ) ) {
+				set_transient( $key . '_slow', 1, (int) apply_filters( 'opti_behavior_page_metrics_cooldown', 5 * MINUTE_IN_SECONDS ) );
+				if ( null !== $last ) {
+					return $last;
+				}
+
+				return $value;
+			}
+			set_transient( $key, array( 'v' => $value ), $ttl );
+			set_transient( $key . '_lg', array( 'v' => $value ), DAY_IN_SECONDS );
+
+			return $value;
+		} finally {
+			if ( $has_lock ) {
+				Opti_Behavior_Heatmap_DB_Lock::release( $lock, $state );
+			}
+		}
+	}
+
+	/**
+	 * Cache key of one metric block.
+	 *
+	 * @since 1.11.1
+	 * @param array  $page_ids      Canonical page ids.
+	 * @param array  $date_range    Normalized date range.
+	 * @param string $traffic_scope Traffic scope.
+	 * @return string
+	 */
+	private function metrics_cache_key( array $page_ids, array $date_range, $traffic_scope ) {
+		$sig = wp_json_encode(
+			array(
+				array_values( $page_ids ),
+				$date_range,
+				(string) $traffic_scope,
+				self::CONTRACT_VERSION,
+				$this->is_spam_detection_enabled() ? $this->get_spam_duration_threshold() : -1,
+			)
+		);
+
+		return 'opti_behavior_pm_' . substr( md5( (string) $sig ), 0, 26 );
 	}
 
 	/**
@@ -982,6 +1158,25 @@ final class Opti_Behavior_Page_Analytics_Repository {
 	 * @return array
 	 */
 	private function query_free_metrics( array $page_ids, array $date_range, $traffic_scope ) {
+		// OPT-3544: single-flight + kept copy around the WHOLE block (5 counts).
+		return $this->metrics_once(
+			$this->metrics_cache_key( $page_ids, $date_range, $traffic_scope ),
+			function () use ( $page_ids, $date_range, $traffic_scope ) {
+				return $this->query_free_metrics_uncached( $page_ids, $date_range, $traffic_scope );
+			}
+		);
+	}
+
+	/**
+	 * The metric queries themselves (see query_free_metrics()).
+	 *
+	 * @since 1.11.1
+	 * @param array  $page_ids      Canonical page IDs.
+	 * @param array  $date_range    Normalized date range.
+	 * @param string $traffic_scope Traffic scope.
+	 * @return array
+	 */
+	private function query_free_metrics_uncached( array $page_ids, array $date_range, $traffic_scope ) {
 		$where = $this->build_page_id_sql( 'pv.page_id', $page_ids );
 		$where .= $this->build_date_sql( 'pv.view_time', $date_range );
 		$traffic_scope_sql = $this->get_traffic_scope_sql( 's', $traffic_scope );
@@ -989,7 +1184,7 @@ final class Opti_Behavior_Page_Analytics_Repository {
 
 		$params = array_merge( $page_ids, $this->get_date_params( $date_range ), $traffic_scope_sql['params'] );
 		$sql    = $this->wpdb->prepare(
-			"SELECT
+			"SELECT " . $this->metric_hint() . "
 				COUNT(DISTINCT pv.visitor_id) AS visitors,
 				COUNT(DISTINCT pv.session_id) AS sessions,
 				COUNT(pv.id) AS pageviews,
@@ -1002,11 +1197,30 @@ final class Opti_Behavior_Page_Analytics_Repository {
 		);
 		$row    = $this->wpdb->get_row( $sql, ARRAY_A );
 
+		// OPT-3544: the block is FIVE queries. Each one carries the budget, so
+		// without this check a page too big for the budget costs 5 x the budget
+		// (measured 80 s on the 857k-view page of the 3.6 GB copy) and still
+		// answers with zeros. The first cut query ends the block: the caller
+		// serves the last counted figures (metrics_once()) and, failing that,
+		// this partial block flagged `metrics_incomplete` — a screen must be
+		// able to say "not counted" instead of showing a convincing 0.
+		if ( $this->metric_budget_exceeded() ) {
+			return array(
+				'sessions'            => 0,
+				'metrics_incomplete'  => true,
+			);
+		}
+
 		$sessions        = isset( $row['sessions'] ) ? absint( $row['sessions'] ) : 0;
 		$bounce_sessions = $this->query_bounce_sessions( $page_ids, $date_range, $traffic_scope );
-		$interactions    = $this->query_click_interactions( $page_ids, $date_range, $traffic_scope );
-		$devices         = $this->query_device_counts( $page_ids, $date_range, $traffic_scope );
-		$visitor_types   = $this->query_visitor_type_counts( $page_ids, $date_range, $traffic_scope );
+		$interactions    = $this->metric_budget_exceeded() ? 0 : $this->query_click_interactions( $page_ids, $date_range, $traffic_scope );
+		$devices         = $this->metric_budget_exceeded() ? $this->get_empty_device_counts() : $this->query_device_counts( $page_ids, $date_range, $traffic_scope );
+		$visitor_types   = $this->metric_budget_exceeded()
+			? array(
+				'guest'     => 0,
+				'logged_in' => 0,
+			)
+			: $this->query_visitor_type_counts( $page_ids, $date_range, $traffic_scope );
 
 		return array(
 			'visitors'             => isset( $row['visitors'] ) ? absint( $row['visitors'] ) : 0,
@@ -1020,6 +1234,9 @@ final class Opti_Behavior_Page_Analytics_Repository {
 			'clicks'               => $interactions,
 			'devices'              => $devices,
 			'visitor_types'        => $visitor_types,
+			// True when one of the five queries was cut by the budget: the
+			// figures of that block are partial and must never be kept.
+			'metrics_incomplete'   => $this->metric_budget_exceeded(),
 		);
 	}
 
@@ -1047,7 +1264,8 @@ final class Opti_Behavior_Page_Analytics_Repository {
 		$params = array_merge( $page_ids, $this->get_date_params( $date_range ) );
 		$rows   = $this->wpdb->get_results(
 			$this->wpdb->prepare(
-				"SELECT CASE WHEN s.user_id IS NOT NULL AND s.user_id > 0 THEN 'logged_in' ELSE 'guest' END AS vtype,
+				"SELECT " . $this->metric_hint() . "
+					CASE WHEN s.user_id IS NOT NULL AND s.user_id > 0 THEN 'logged_in' ELSE 'guest' END AS vtype,
 					COUNT(DISTINCT pv.session_id) AS sessions
 				FROM {$this->tables['pageviews']} pv
 				LEFT JOIN {$this->tables['sessions']} s ON s.id = pv.session_id
@@ -1088,7 +1306,7 @@ final class Opti_Behavior_Page_Analytics_Repository {
 		return absint(
 			$this->wpdb->get_var(
 				$this->wpdb->prepare(
-					"SELECT COUNT(DISTINCT pv.session_id)
+					"SELECT " . $this->metric_hint() . "COUNT(DISTINCT pv.session_id)
 					FROM {$this->tables['pageviews']} pv
 					INNER JOIN {$this->tables['sessions']} s ON s.id = pv.session_id
 					WHERE {$where}
@@ -1125,7 +1343,7 @@ final class Opti_Behavior_Page_Analytics_Repository {
 			$this->wpdb->get_var(
 				// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Dynamic page/date filters supply their placeholders via variadic arrays.
 				$this->wpdb->prepare(
-					"SELECT COUNT(*)
+					"SELECT " . $this->metric_hint( '' ) . "COUNT(*)
 					FROM {$this->tables['events']} e
 					LEFT JOIN {$this->tables['sessions']} s ON s.id = e.session_id
 					WHERE {$where}
@@ -1157,7 +1375,7 @@ final class Opti_Behavior_Page_Analytics_Repository {
 		$params = array_merge( $page_ids, $this->get_date_params( $date_range ) );
 		$rows   = $this->wpdb->get_results(
 			$this->wpdb->prepare(
-				"SELECT COALESCE(NULLIF(LOWER(v.device_type), ''), 'unknown') AS device_type,
+				"SELECT " . $this->metric_hint() . "COALESCE(NULLIF(LOWER(v.device_type), ''), 'unknown') AS device_type,
 					COUNT(DISTINCT pv.session_id) AS sessions
 				FROM {$this->tables['pageviews']} pv
 				LEFT JOIN {$this->tables['sessions']} s ON s.id = pv.session_id
@@ -1201,6 +1419,9 @@ final class Opti_Behavior_Page_Analytics_Repository {
 			'bounce_sessions'      => 0,
 			'bounce_rate_percent'  => 0,
 			'bounce_rate'          => '0%',
+			// OPT-3544: true = the figures of this block could not be counted in
+			// the time budget (page too big for a live count).
+			'metrics_incomplete'   => false,
 			'interactions'         => 0,
 			'clicks'               => 0,
 			'devices'              => $this->get_empty_device_counts(),

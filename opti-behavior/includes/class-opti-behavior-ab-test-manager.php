@@ -519,6 +519,29 @@ class Opti_Behavior_AB_Test_Manager {
 			return new \WP_Error( 'not_found', __( 'Test not found.', 'opti-behavior' ) );
 		}
 
+		$can_run = $this->validate_can_run( $test );
+		if ( is_wp_error( $can_run ) ) {
+			return $can_run;
+		}
+
+		return $this->transition_status( $test_id, 'running' );
+	}
+
+	/**
+	 * Everything a test must satisfy before it goes to "running" (OPT-3234).
+	 *
+	 * Shared by start_test() and resume_test(): resuming used to go straight to
+	 * transition_status(), so a site could pass the Free concurrent limit, or
+	 * run a second page split test redirecting the same page (only the first
+	 * one of the list actually redirects, the others collect no traffic).
+	 *
+	 * @since 1.10.0
+	 * @param object $test Test row.
+	 * @return true|WP_Error
+	 */
+	private function validate_can_run( $test ) {
+		$test_id = (int) $test->id;
+
 		// Validate: at least 2 variants required.
 		$variants = Opti_Behavior_AB_Test_Database::get_variants( $test_id );
 		if ( count( $variants ) < 2 ) {
@@ -574,7 +597,101 @@ class Opti_Behavior_AB_Test_Manager {
 			);
 		}
 
-		return $this->transition_status( $test_id, 'running' );
+		// Validate: one page split test at a time per target page (OPT-3234).
+		if ( 'page_split' === $test->test_type ) {
+			$conflict = $this->find_page_split_conflict( $test );
+			if ( $conflict ) {
+				return new \WP_Error(
+					'page_conflict',
+					sprintf(
+						/* translators: 1: name of the other test, 2: id of the other test */
+						__( 'Another page split test is already running on this page: "%1$s" (#%2$d). Pause or complete it first.', 'opti-behavior' ),
+						$conflict->name,
+						(int) $conflict->id
+					)
+				);
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The running page split test that already owns this test's target page,
+	 * or null (OPT-3234).
+	 *
+	 * Same page = same target_post_id, or the same target_url path once the
+	 * trailing slash and the query string are dropped (the comparison
+	 * handle_redirects() uses).
+	 *
+	 * @since 1.10.0
+	 * @param object $test Test row.
+	 * @return object|null
+	 */
+	private function find_page_split_conflict( $test ) {
+		$target_post = isset( $test->target_post_id ) ? (int) $test->target_post_id : 0;
+		$target_path = $this->normalize_target_path( isset( $test->target_url ) ? $test->target_url : '' );
+
+		if ( $target_post < 1 && '' === $target_path ) {
+			return null;
+		}
+
+		$running = Opti_Behavior_AB_Test_Database::get_tests(
+			array(
+				'status'    => 'running',
+				'test_type' => 'page_split',
+				'per_page'  => 500,
+				'orderby'   => 'id',
+				'order'     => 'ASC',
+			)
+		);
+
+		if ( empty( $running ) ) {
+			return null;
+		}
+
+		foreach ( $running as $other ) {
+			if ( (int) $other->id === (int) $test->id ) {
+				continue;
+			}
+
+			if ( $target_post > 0 && isset( $other->target_post_id ) && (int) $other->target_post_id === $target_post ) {
+				return $other;
+			}
+
+			if ( '' !== $target_path ) {
+				$other_path = $this->normalize_target_path( isset( $other->target_url ) ? $other->target_url : '' );
+				if ( '' !== $other_path && $other_path === $target_path ) {
+					return $other;
+				}
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Path of a target URL, without trailing slash and without query string
+	 * (OPT-3234).
+	 *
+	 * @since 1.10.0
+	 * @param string $url Target URL, absolute or path only.
+	 * @return string Normalized path, '' when there is none.
+	 */
+	private function normalize_target_path( $url ) {
+		$url = trim( (string) $url );
+		if ( '' === $url ) {
+			return '';
+		}
+
+		$path = wp_parse_url( $url, PHP_URL_PATH );
+		if ( empty( $path ) || ! is_string( $path ) ) {
+			$path = preg_replace( '/[?#].*$/', '', $url );
+		}
+
+		$path = untrailingslashit( (string) $path );
+
+		return '' === $path ? '/' : $path;
 	}
 
 	/**
@@ -596,6 +713,17 @@ class Opti_Behavior_AB_Test_Manager {
 	 * @return bool|WP_Error
 	 */
 	public function resume_test( $test_id ) {
+		$test = Opti_Behavior_AB_Test_Database::get_test( $test_id );
+		if ( ! $test ) {
+			return new \WP_Error( 'not_found', __( 'Test not found.', 'opti-behavior' ) );
+		}
+
+		// Same checks as a start: resuming is a passage to "running" (OPT-3234).
+		$can_run = $this->validate_can_run( $test );
+		if ( is_wp_error( $can_run ) ) {
+			return $can_run;
+		}
+
 		return $this->transition_status( $test_id, 'running' );
 	}
 

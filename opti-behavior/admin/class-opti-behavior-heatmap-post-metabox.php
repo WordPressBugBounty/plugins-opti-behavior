@@ -193,18 +193,20 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$params  = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 		$params[] = absint( $event );
 
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
 		return absint(
-			$wpdb->get_var(
+			Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(*)
-					FROM {$wpdb->prefix}optibehavior_events e
-					LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = e.session_id
+					FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+					LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = e.session_id
 					WHERE {$where}
 						AND e.event = %d",
 					...$params
 				)
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/**
@@ -225,29 +227,33 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
-		$last_from_events = $wpdb->get_var(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$last_from_events = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT MAX(e.insert_at)
-				FROM {$wpdb->prefix}optibehavior_events e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = e.session_id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = e.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}",
 				...$params
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$page_clause = $this->build_page_ids_clause( 'pv.page_id', $context['page_ids'] );
 		$date_clause = $this->build_date_clause( 'pv.view_time', $context['date_range'] );
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
-		$last_from_pageviews = $wpdb->get_var(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$last_from_pageviews = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT MAX(pv.view_time)
-				FROM {$wpdb->prefix}optibehavior_pageviews pv
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = pv.session_id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = pv.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}",
 				...$params
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$timestamps = array_filter( array( $last_from_events, $last_from_pageviews ) );
 
@@ -428,13 +434,14 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$bucket      = $this->get_chart_bucket_expression( 'e.insert_at', $range_context['group_format'] );
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $range_context['date_range'] ) );
 
-		return $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		return Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT {$bucket} AS bucket,
 					SUM(CASE WHEN e.event = 16 THEN 1 ELSE 0 END) AS pc,
 					SUM(CASE WHEN e.event = 17 THEN 1 ELSE 0 END) AS mobile
-				FROM {$wpdb->prefix}optibehavior_events e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = e.session_id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = e.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY bucket
 				ORDER BY bucket ASC",
@@ -442,6 +449,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/**
@@ -466,15 +474,16 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$bucket      = $this->get_chart_bucket_expression( 'pv.view_time', $range_context['group_format'] );
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $range_context['date_range'] ) );
 
-		$pageview_rows = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$pageview_rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT {$bucket} AS bucket,
 					COUNT(DISTINCT pv.session_id) AS total_sessions,
 					COUNT(DISTINCT CASE WHEN LOWER(COALESCE(v.device_type, '')) = 'desktop' THEN pv.session_id END) AS desktop_sessions,
 					COUNT(DISTINCT CASE WHEN LOWER(COALESCE(v.device_type, '')) = 'mobile' THEN pv.session_id END) AS mobile_sessions
-				FROM {$wpdb->prefix}optibehavior_pageviews pv
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = pv.session_id
-				LEFT JOIN {$wpdb->prefix}optibehavior_visitors v ON pv.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = pv.session_id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON pv.visitor_id = v.id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY bucket
 				ORDER BY bucket ASC",
@@ -482,6 +491,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$page_clause = $this->build_page_ids_clause( 'e.page_id2', $context['page_ids'] );
 		$date_clause = $this->build_date_clause( 'e.insert_at', $range_context['date_range'] );
@@ -489,15 +499,16 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$bucket      = $this->get_chart_bucket_expression( 'e.insert_at', $range_context['group_format'] );
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $range_context['date_range'] ) );
 
-		$event_session_rows = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$event_session_rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT {$bucket} AS bucket,
 					COUNT(DISTINCT e.session_id) AS total_sessions,
 					COUNT(DISTINCT CASE WHEN LOWER(COALESCE(v.device_type, '')) = 'desktop' THEN e.session_id END) AS desktop_sessions,
 					COUNT(DISTINCT CASE WHEN LOWER(COALESCE(v.device_type, '')) = 'mobile' THEN e.session_id END) AS mobile_sessions
-				FROM {$wpdb->prefix}optibehavior_events e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = e.session_id
-				LEFT JOIN {$wpdb->prefix}optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = e.session_id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY bucket
 				ORDER BY bucket ASC",
@@ -505,6 +516,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		foreach ( array_merge( $pageview_rows, $event_session_rows ) as $row ) {
 			$bucket_key = $row['bucket'];
@@ -523,13 +535,14 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			$merged[ $bucket_key ]['mobile_visitors']  = max( $merged[ $bucket_key ]['mobile_visitors'], absint( $row['mobile_sessions'] ) );
 		}
 
-		$event_count_rows = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$event_count_rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT {$bucket} AS bucket,
 					SUM(CASE WHEN e.event = 16 THEN 1 ELSE 0 END) AS desktop_events,
 					SUM(CASE WHEN e.event = 17 THEN 1 ELSE 0 END) AS mobile_events
-				FROM {$wpdb->prefix}optibehavior_events e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = e.session_id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = e.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY bucket
 				ORDER BY bucket ASC",
@@ -537,6 +550,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		foreach ( $event_count_rows as $row ) {
 			$bucket_key = $row['bucket'];
@@ -1124,15 +1138,16 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 			$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
-			$session_type_counts = $wpdb->get_row(
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+			$session_type_counts = Opti_Behavior_DB::db()->get_row(
 				$wpdb->prepare(
 					"SELECT
 						COUNT(DISTINCT pv.session_id) AS total_sessions,
 						COUNT(DISTINCT CASE WHEN prev.id IS NULL THEN pv.session_id END) AS new_sessions,
 						COUNT(DISTINCT CASE WHEN prev.id IS NOT NULL THEN pv.session_id END) AS returning_sessions
-					FROM {$wpdb->prefix}optibehavior_pageviews pv
-					LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = pv.session_id
-					LEFT JOIN {$wpdb->prefix}optibehavior_sessions prev
+					FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+					LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = pv.session_id
+					LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " prev
 						ON prev.visitor_id = s.visitor_id
 						AND prev.id <> s.id
 						AND (
@@ -1145,6 +1160,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 					...$params
 				)
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 			if ( $session_type_counts ) {
 				$session_type_total = absint( $session_type_counts->total_sessions );
@@ -1377,7 +1393,8 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			array( 10 )
 		);
 
-		$referrers = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$referrers = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -1395,8 +1412,8 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 					COALESCE(NULLIF(TRIM(s.utm_medium), ''), NULL) AS utm_medium,
 					COALESCE(NULLIF(TRIM(s.utm_campaign), ''), NULL) AS utm_campaign,
 					MAX(s.start_time) AS last_visit
-				FROM {$wpdb->prefix}optibehavior_sessions s
-				INNER JOIN {$wpdb->prefix}optibehavior_pageviews pv ON s.id = pv.session_id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				INNER JOIN " . Opti_Behavior_DB::table( 'pageviews' ) . " pv ON s.id = pv.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY referrer_url,
 					referrer_type,
@@ -1409,6 +1426,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		foreach ( (array) $referrers as $i => $row ) {
 			if ( isset( $row['referrer_url'] ) && null !== $row['referrer_url'] ) {
@@ -1475,13 +1493,14 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$date_clause = $this->build_date_clause( 'oc.created_at', $context['date_range'] );
 		$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
-		$outbound_clicks = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$outbound_clicks = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT target_url, click_type, COUNT(*) AS count,
 					element_tag, element_text,
 					MAX(oc.created_at) AS last_click
-				FROM {$wpdb->prefix}optibehavior_outbound_clicks oc
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = oc.session_id
+				FROM " . Opti_Behavior_DB::table( 'outbound_clicks' ) . " oc
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = oc.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY target_url, click_type
 				ORDER BY count DESC, last_click DESC
@@ -1490,39 +1509,44 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$page_clause = $this->build_page_ids_clause( 'pv.page_id', $context['page_ids'] );
 		$date_clause = $this->build_date_clause( 'pv.view_time', $context['date_range'] );
 		$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
 		$total_sessions = absint(
-			$wpdb->get_var(
+			Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(DISTINCT pv.session_id)
-					FROM {$wpdb->prefix}optibehavior_pageviews pv
-					LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = pv.session_id
+					FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+					LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = pv.session_id
 					WHERE {$page_clause}{$date_clause}{$traffic}",
 					...$params
 				)
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$click_clause = $this->build_page_ids_clause( 'oc.page_id', $context['page_ids'] );
 		$click_date_clause = $this->build_date_clause( 'oc.created_at', $context['date_range'] );
 		$click_traffic     = $context['repository']->get_traffic_scope_sql( 'ocs', $context['traffic_scope'] )['sql'];
 		$click_params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
 		$sessions_with_clicks = absint(
-			$wpdb->get_var(
+			Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(DISTINCT oc.session_id)
-					FROM {$wpdb->prefix}optibehavior_outbound_clicks oc
-					LEFT JOIN {$wpdb->prefix}optibehavior_sessions ocs ON ocs.id = oc.session_id
+					FROM " . Opti_Behavior_DB::table( 'outbound_clicks' ) . " oc
+					LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " ocs ON ocs.id = oc.session_id
 					WHERE {$click_clause}{$click_date_clause}{$click_traffic}",
 					...$click_params
 				)
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		// Visitor-supplied (CVE-2026-95686): clean rows stored before the ingest fix.
 		foreach ( (array) $outbound_clicks as $i => $row ) {
@@ -1537,16 +1561,17 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$sessions_left_without_click = max( 0, $total_sessions - $sessions_with_clicks );
 
 		if ( $sessions_left_without_click > 0 ) {
-			$last_left = $wpdb->get_var(
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+			$last_left = Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT MAX(pv.view_time)
-					FROM {$wpdb->prefix}optibehavior_pageviews pv
-					LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON s.id = pv.session_id
+					FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+					LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON s.id = pv.session_id
 					WHERE {$page_clause}{$date_clause}{$traffic}
 						AND pv.session_id NOT IN (
 							SELECT DISTINCT session_id
-							FROM {$wpdb->prefix}optibehavior_outbound_clicks oc
-							LEFT JOIN {$wpdb->prefix}optibehavior_sessions ocs ON ocs.id = oc.session_id
+							FROM " . Opti_Behavior_DB::table( 'outbound_clicks' ) . " oc
+							LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " ocs ON ocs.id = oc.session_id
 							WHERE {$click_clause}{$click_date_clause}{$click_traffic}
 								AND oc.session_id IS NOT NULL
 								AND oc.session_id <> ''
@@ -1554,6 +1579,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 					...array_merge( $params, $click_params )
 				)
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 			$outbound_clicks[] = array(
 				'target_url'   => 'Left page',
@@ -1599,14 +1625,15 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
-		$results = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT UPPER(COALESCE(NULLIF(TRIM(vis.country),''), '')) AS country,
 					vis.country_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM {$wpdb->prefix}optibehavior_sessions s
-				LEFT JOIN {$wpdb->prefix}optibehavior_visitors vis ON s.visitor_id = vis.id
-				LEFT JOIN {$wpdb->prefix}optibehavior_pageviews pv ON s.id = pv.session_id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " vis ON s.visitor_id = vis.id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'pageviews' ) . " pv ON s.id = pv.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 					AND COALESCE(NULLIF(TRIM(vis.country),''),'UN') <> 'UN'
 				GROUP BY country, vis.country_name
@@ -1615,6 +1642,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 				...$params
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$data = array();
 		foreach ( $results as $row ) {
@@ -1669,7 +1697,8 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
-		$results = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -1678,9 +1707,9 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 						ELSE TRIM(vis.browser)
 					END AS browser,
 					COUNT(DISTINCT s.id) AS count
-				FROM {$wpdb->prefix}optibehavior_sessions s
-				LEFT JOIN {$wpdb->prefix}optibehavior_visitors vis ON s.visitor_id = vis.id
-				LEFT JOIN {$wpdb->prefix}optibehavior_pageviews pv ON s.id = pv.session_id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " vis ON s.visitor_id = vis.id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'pageviews' ) . " pv ON s.id = pv.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY browser
 				ORDER BY count DESC
@@ -1688,6 +1717,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 				...$params
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$data = array();
 		foreach ( $results as $row ) {
@@ -1731,7 +1761,8 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 		$traffic     = $context['repository']->get_traffic_scope_sql( 's', $context['traffic_scope'] )['sql'];
 		$params      = array_merge( $context['page_ids'], $this->get_date_params( $context['date_range'] ) );
 
-		$results = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -1740,9 +1771,9 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 						ELSE TRIM(vis.device_type)
 					END AS device,
 					COUNT(DISTINCT s.id) AS count
-				FROM {$wpdb->prefix}optibehavior_sessions s
-				LEFT JOIN {$wpdb->prefix}optibehavior_visitors vis ON s.visitor_id = vis.id
-				LEFT JOIN {$wpdb->prefix}optibehavior_pageviews pv ON s.id = pv.session_id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " vis ON s.visitor_id = vis.id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'pageviews' ) . " pv ON s.id = pv.session_id
 				WHERE {$page_clause}{$date_clause}{$traffic}
 				GROUP BY device
 				ORDER BY count DESC
@@ -1750,6 +1781,7 @@ class Opti_Behavior_Heatmap_Post_Metabox {
 				...$params
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		$data = array();
 		foreach ( $results as $row ) {

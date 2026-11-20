@@ -252,10 +252,10 @@ class Opti_Behavior_AB_Test_Bucketer {
 	private function get_db_assignment( $test_id, $visitor_id ) {
 		global $wpdb;
 
-		$table = esc_sql( $wpdb->prefix . 'optibehavior_ab_impressions' );
+		$table = esc_sql( Opti_Behavior_DB::table( 'ab_impressions' ) );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		$variant_id = $wpdb->get_var(
+		$variant_id = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT variant_id FROM {$table} WHERE test_id = %d AND visitor_id = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				absint( $test_id ),

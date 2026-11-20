@@ -64,7 +64,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 		$limit        = max( 1, min( 500, absint( $args['limit'] ) ) );
 		$min_sessions = max( 0, absint( $args['min_sessions'] ) );
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		if ( ! $this->table_exists( $sessions_table ) ) {
 			return array();
 		}
@@ -94,7 +94,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 			ORDER BY sessions DESC
 			LIMIT %d";
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit ), ARRAY_A );
 		if ( ! $rows ) {
 			return array();
 		}
@@ -164,7 +164,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 			return array();
 		}
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		if ( ! $this->table_exists( $sessions_table ) ) {
 			return array();
 		}
@@ -176,7 +176,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 			$placeholders = implode( ', ', array_fill( 0, count( $chunk ), '%s' ) );
 
 			// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- $placeholders is a generated %s list matching $chunk one-for-one.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT s.id AS session_id, {$source_expr} AS source_key FROM {$sessions_table} s WHERE s.id IN ({$placeholders})",
 					$chunk
@@ -216,7 +216,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 		$limit        = max( 1, min( 500, absint( $args['limit'] ) ) );
 		$min_sessions = max( 0, absint( $args['min_sessions'] ) );
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		if ( ! $this->table_exists( $sessions_table ) || ! $this->column_exists( $sessions_table, 'utm_campaign' ) ) {
 			return array();
 		}
@@ -247,7 +247,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 			ORDER BY sessions DESC
 			LIMIT %d";
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit ), ARRAY_A );
 		if ( ! $rows ) {
 			return array();
 		}
@@ -293,7 +293,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 	/** Get SQL expression for a source key. */
 	private function get_source_expr( $alias ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_sessions';
+		$table = Opti_Behavior_DB::table( 'sessions' );
 		$pre   = $alias ? $alias . '.' : '';
 		$host  = "LOWER(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(REPLACE({$pre}referrer, 'https://', ''), 'http://', ''), '/', 1), ':', 1))";
 		$medium_expr = $this->column_exists( $table, 'utm_medium' ) ? "COALESCE(NULLIF(LOWER({$pre}utm_medium), ''), '(not set)')" : "'(not set)'";
@@ -312,7 +312,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 	/** Get SQL expression for a source label. */
 	private function get_source_label_expr( $alias ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_sessions';
+		$table = Opti_Behavior_DB::table( 'sessions' );
 		$pre   = $alias ? $alias . '.' : '';
 		$host  = "LOWER(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(REPLACE({$pre}referrer, 'https://', ''), 'http://', ''), '/', 1), ':', 1))";
 		$medium_expr = $this->column_exists( $table, 'utm_medium' ) ? "COALESCE(NULLIF({$pre}utm_medium, ''), '(not set)')" : "'(not set)'";
@@ -331,7 +331,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 	/** Get SQL expression for source type. */
 	private function get_source_type_expr( $alias ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_sessions';
+		$table = Opti_Behavior_DB::table( 'sessions' );
 		$pre   = $alias ? $alias . '.' : '';
 
 		if ( $this->column_exists( $table, 'utm_source' ) && $this->column_exists( $table, 'referrer' ) ) {
@@ -351,7 +351,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 		if ( isset( $this->table_exists[ $table ] ) ) {
 			return $this->table_exists[ $table ];
 		}
-		$this->table_exists[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+		$this->table_exists[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 		return $this->table_exists[ $table ];
 	}
 
@@ -362,7 +362,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 		if ( isset( $this->column_exists[ $key ] ) ) {
 			return $this->column_exists[ $key ];
 		}
-		$this->column_exists[ $key ] = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", DB_NAME, $table, $column ) );
+		$this->column_exists[ $key ] = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", Opti_Behavior_DB::name(), $table, $column ) );
 		return $this->column_exists[ $key ];
 	}
 
@@ -375,7 +375,7 @@ class Opti_Behavior_Smart_Insights_Source_Aggregator {
 			// a counted visit can be.
 			return Opti_Behavior_Stats_Spam_Filter::session_sql( $table_alias, 'AND', true );
 		}
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		$prefix         = $table_alias ? $table_alias . '.' : '';
 		$conditions     = array();
 

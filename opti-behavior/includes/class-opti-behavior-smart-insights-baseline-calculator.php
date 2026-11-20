@@ -353,7 +353,7 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 	private function calculate_from_daily_stats( $start_date, $end_date ) {
 		global $wpdb;
 
-		$daily_stats_table = $wpdb->prefix . 'optibehavior_daily_stats';
+		$daily_stats_table = Opti_Behavior_DB::table( 'daily_stats' );
 		if ( ! $this->table_exists( $daily_stats_table ) ) {
 			return null;
 		}
@@ -361,7 +361,7 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 		$start_day = substr( $start_date, 0, 10 );
 		$end_day   = substr( $end_date, 0, 10 );
 
-		$row = $wpdb->get_row(
+		$row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					SUM(sessions) AS sessions,
@@ -417,8 +417,8 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 	private function calculate_from_raw_tables( $start_date, $end_date, $args ) {
 		global $wpdb;
 
-		$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
-		$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
+		$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
+		$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 
 		$baseline = array(
 			'baseline_source'          => 'raw_tables',
@@ -445,7 +445,7 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 		$bounce_sessions_expr = $this->column_exists( $sessions_table, 'is_bounce' ) ? 'SUM(CASE WHEN s.is_bounce = 1 THEN 1 ELSE 0 END)' : '0';
 		$avg_duration_expr    = $this->column_exists( $sessions_table, 'duration' ) ? 'AVG(NULLIF(s.duration, 0))' : 'NULL';
 
-		$session_row = $wpdb->get_row(
+		$session_row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(*) AS sessions,
@@ -491,7 +491,7 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 		$scroll_select    = $has_scroll_depth ? 'scroll_depth' : '0 AS scroll_depth';
 		$time_select      = $has_time_on_page ? 'time_on_page' : '0 AS time_on_page';
 
-		$pageview_row = $wpdb->get_row(
+		$pageview_row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(*) AS pageviews,
@@ -575,15 +575,15 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 			$cta_clicks += isset( $row['cta_click_count'] ) ? (int) $row['cta_click_count'] : 0;
 		}
 
-		$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
-		$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
+		$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
+		$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 		if ( ! $this->table_exists( $pageviews_table ) || ! $this->table_exists( $sessions_table ) ) {
 			return null;
 		}
 
 		$spam_clause = ! empty( $args['exclude_spam'] ) ? $this->get_spam_exclusion_clause( 's' ) : '';
 		// Table names from $wpdb->prefix; analytics query (sniffs are disabled for the whole file, see the header).
-		$page_visits = (int) $wpdb->get_var(
+		$page_visits = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(DISTINCT pv.session_id, pv.page_id)
 				FROM {$pageviews_table} pv
@@ -707,7 +707,7 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 			return $this->table_exists[ $table ];
 		}
 
-		$this->table_exists[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+		$this->table_exists[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 
 		return $this->table_exists[ $table ];
 	}
@@ -727,10 +727,10 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 			return $this->column_exists[ $key ];
 		}
 
-		$this->column_exists[ $key ] = (bool) $wpdb->get_var(
+		$this->column_exists[ $key ] = (bool) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s",
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				$table,
 				$column
 			)
@@ -753,7 +753,7 @@ class Opti_Behavior_Smart_Insights_Baseline_Calculator {
 			return Opti_Behavior_Stats_Spam_Filter::session_sql( $table_alias, 'AND', true );
 		}
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		$prefix         = $table_alias ? $table_alias . '.' : '';
 		$conditions     = array();
 

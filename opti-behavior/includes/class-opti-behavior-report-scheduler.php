@@ -57,8 +57,8 @@ class Opti_Behavior_Report_Scheduler {
 	public function __construct( $core ) {
 		global $wpdb;
 		$this->core            = $core;
-		$this->schedules_table = $wpdb->prefix . 'optibehavior_report_schedules';
-		$this->logs_table      = $wpdb->prefix . 'optibehavior_report_logs';
+		$this->schedules_table = Opti_Behavior_DB::table( 'report_schedules' );
+		$this->logs_table      = Opti_Behavior_DB::table( 'report_logs' );
 	}
 
 	/**
@@ -72,7 +72,7 @@ class Opti_Behavior_Report_Scheduler {
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 		// Report schedules table
-		dbDelta(
+		Opti_Behavior_DB::create_table(
 			"CREATE TABLE {$this->schedules_table} (
 				id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 				name VARCHAR(255) NOT NULL DEFAULT 'My Report',
@@ -111,8 +111,13 @@ class Opti_Behavior_Report_Scheduler {
 			) {$engine} {$charset_collate}"
 		);
 
-		// Report logs table
-		dbDelta(
+		// Report logs table: skipped on a fresh install, created at the first
+		// send instead (OPT-3722).
+		if ( class_exists( 'Opti_Behavior_Heatmap_Database' ) && Opti_Behavior_Heatmap_Database::feature_tables_deferred() && ! Opti_Behavior_Heatmap_Database::feature_table_exists( 'optibehavior_report_logs' ) ) {
+			return;
+		}
+
+		Opti_Behavior_DB::create_table(
 			"CREATE TABLE {$this->logs_table} (
 				id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 				schedule_id BIGINT UNSIGNED NOT NULL,
@@ -170,7 +175,7 @@ class Opti_Behavior_Report_Scheduler {
 		$values[] = $args['offset'];
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$results = $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
 
 		// Parse recipients JSON
 		foreach ( $results as &$schedule ) {
@@ -191,7 +196,7 @@ class Opti_Behavior_Report_Scheduler {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$schedule = $wpdb->get_row(
+		$schedule = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT * FROM {$this->schedules_table} WHERE id = %d",
 				$id
@@ -294,14 +299,14 @@ class Opti_Behavior_Report_Scheduler {
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-		$result = $wpdb->insert( $this->schedules_table, $insert_data );
+		$result = Opti_Behavior_DB::db()->insert( $this->schedules_table, $insert_data );
 
 		if ( $result ) {
 			if ( ! empty( $insert_data['enabled'] ) ) {
 				$this->ensure_worker_cron();
 			}
 
-			return $wpdb->insert_id;
+			return Opti_Behavior_DB::db()->insert_id;
 		}
 
 		return false;
@@ -372,7 +377,7 @@ class Opti_Behavior_Report_Scheduler {
 		$update_data['next_send_at'] = $this->calculate_next_send_time( $merged_data );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$result = $wpdb->update(
+		$result = Opti_Behavior_DB::db()->update(
 			$this->schedules_table,
 			$update_data,
 			array( 'id' => $id ),
@@ -396,13 +401,15 @@ class Opti_Behavior_Report_Scheduler {
 	public function delete_schedule( $id ) {
 		global $wpdb;
 
-		// Delete logs first
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$wpdb->delete( $this->logs_table, array( 'schedule_id' => $id ), array( '%d' ) );
+		// Delete logs first (a deferred install has no logs table yet, OPT-3722)
+		if ( $this->logs_ready() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
+			Opti_Behavior_DB::db()->delete( $this->logs_table, array( 'schedule_id' => $id ), array( '%d' ) );
+		}
 
 		// Delete schedule
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$result = $wpdb->delete( $this->schedules_table, array( 'id' => $id ), array( '%d' ) );
+		$result = Opti_Behavior_DB::db()->delete( $this->schedules_table, array( 'id' => $id ), array( '%d' ) );
 
 		return false !== $result;
 	}
@@ -429,7 +436,7 @@ class Opti_Behavior_Report_Scheduler {
 		$now = current_time( 'mysql' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT * FROM {$this->schedules_table}
 				WHERE enabled = 1
@@ -479,7 +486,7 @@ class Opti_Behavior_Report_Scheduler {
 		$escaped_schedules_table = esc_sql( $schedules_table );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Lightweight schema compatibility check; table name is sanitized before interpolation.
-		$column = $wpdb->get_var(
+		$column = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SHOW COLUMNS FROM `{$escaped_schedules_table}` LIKE %s",
 				'include_smart_insights'
@@ -490,7 +497,7 @@ class Opti_Behavior_Report_Scheduler {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is sanitized before interpolation; legacy compatibility migration.
-		$wpdb->query( "ALTER TABLE `{$escaped_schedules_table}` ADD COLUMN include_smart_insights TINYINT(1) DEFAULT 1 AFTER include_traffic_breakdown" );
+		Opti_Behavior_DB::db()->query( "ALTER TABLE `{$escaped_schedules_table}` ADD COLUMN include_smart_insights TINYINT(1) DEFAULT 1 AFTER include_traffic_breakdown" );
 	}
 
 	/**
@@ -510,7 +517,7 @@ class Opti_Behavior_Report_Scheduler {
 		$next_send = $this->calculate_next_send_time( $schedule );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$result = $wpdb->update(
+		$result = Opti_Behavior_DB::db()->update(
 			$this->schedules_table,
 			array(
 				'last_sent_at' => current_time( 'mysql' ),
@@ -716,10 +723,44 @@ class Opti_Behavior_Report_Scheduler {
 			'created_at'         => current_time( 'mysql' ),
 		);
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-		$result = $wpdb->insert( $this->logs_table, $log_data );
+		// First send of this install: create the deferred table (OPT-3722).
+		if ( ! $this->ensure_logs_table() ) {
+			return false;
+		}
 
-		return $result ? $wpdb->insert_id : false;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+		$result = Opti_Behavior_DB::db()->insert( $this->logs_table, $log_data );
+
+		return $result ? Opti_Behavior_DB::db()->insert_id : false;
+	}
+
+	/**
+	 * Does the report logs table exist? (OPT-3722: a fresh install waits for
+	 * the first send.) Always true on an install that is not deferred.
+	 *
+	 * @since 1.11.2
+	 * @return bool
+	 */
+	private function logs_ready() {
+		if ( ! class_exists( 'Opti_Behavior_Heatmap_Database' ) || ! Opti_Behavior_Heatmap_Database::feature_tables_deferred() ) {
+			return true;
+		}
+
+		return Opti_Behavior_Heatmap_Database::feature_table_exists( 'optibehavior_report_logs' );
+	}
+
+	/**
+	 * Create the report logs table just before the first row is written.
+	 *
+	 * @since 1.11.2
+	 * @return bool
+	 */
+	private function ensure_logs_table() {
+		if ( $this->logs_ready() ) {
+			return true;
+		}
+
+		return Opti_Behavior_Heatmap_Database::ensure_feature_table( 'optibehavior_report_logs' );
 	}
 
 	/**
@@ -739,6 +780,11 @@ class Opti_Behavior_Report_Scheduler {
 
 		$args = wp_parse_args( $args, $defaults );
 
+		// Nothing sent yet on a deferred install = no table, no logs (OPT-3722).
+		if ( ! $this->logs_ready() ) {
+			return array();
+		}
+
 		$where = '1=1';
 		$values = array();
 
@@ -757,7 +803,7 @@ class Opti_Behavior_Report_Scheduler {
 		$values[] = $args['offset'];
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		return $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		return Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
 	}
 
 	/**
@@ -769,11 +815,16 @@ class Opti_Behavior_Report_Scheduler {
 	public function clear_old_logs( $days_to_keep = 90 ) {
 		global $wpdb;
 
+		// No table = nothing to clean (deferred install, OPT-3722).
+		if ( ! $this->logs_ready() ) {
+			return 0;
+		}
+
 		$cutoff = new DateTime();
 		$cutoff->sub( new DateInterval( "P{$days_to_keep}D" ) );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$result = $wpdb->query(
+		$result = Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"DELETE FROM {$this->logs_table} WHERE sent_at < %s",
 				$cutoff->format( 'Y-m-d H:i:s' )
@@ -792,26 +843,31 @@ class Opti_Behavior_Report_Scheduler {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$total = $wpdb->get_var( "SELECT COUNT(*) FROM {$this->schedules_table}" );
+		$total = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM {$this->schedules_table}" );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$enabled = $wpdb->get_var(
+		$enabled = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$this->schedules_table} WHERE enabled = %d", 1 )
 		);
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$last_sent = $wpdb->get_var(
-			"SELECT MAX(sent_at) FROM {$this->logs_table} WHERE status = 'success'"
-		);
+		// A deferred install has no logs table yet (OPT-3722): no send, no rate.
+		$last_sent    = null;
+		$success_rate = null;
+		if ( $this->logs_ready() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
+			$last_sent = Opti_Behavior_DB::db()->get_var(
+				"SELECT MAX(sent_at) FROM {$this->logs_table} WHERE status = 'success'"
+			);
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$success_rate = $wpdb->get_var(
-			"SELECT ROUND(
-				(SELECT COUNT(*) FROM {$this->logs_table} WHERE status = 'success') * 100.0 /
-				NULLIF((SELECT COUNT(*) FROM {$this->logs_table}), 0),
-				1
-			)"
-		);
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
+			$success_rate = Opti_Behavior_DB::db()->get_var(
+				"SELECT ROUND(
+					(SELECT COUNT(*) FROM {$this->logs_table} WHERE status = 'success') * 100.0 /
+					NULLIF((SELECT COUNT(*) FROM {$this->logs_table}), 0),
+					1
+				)"
+			);
+		}
 
 		return array(
 			'total'        => (int) $total,

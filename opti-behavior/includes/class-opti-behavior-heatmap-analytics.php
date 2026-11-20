@@ -68,8 +68,8 @@ class Opti_Behavior_Heatmap_Analytics {
 		$param['orderby'] = str_replace( 'page', 'p.url2', $param['orderby'] );
 
 		// Escape table prefixes for WordPress Plugin Check compliance
-		$events_table = esc_sql( $wpdb->prefix . 'optibehavior_events' );
-		$pages_table = esc_sql( $wpdb->prefix . 'optibehavior_pages' );
+		$events_table = esc_sql( Opti_Behavior_DB::table( 'events' ) );
+		$pages_table = esc_sql( Opti_Behavior_DB::table( 'pages' ) );
 
 		// Build WHERE clause (safe - contains only table names and placeholders)
 		$where = '';
@@ -113,11 +113,11 @@ class Opti_Behavior_Heatmap_Analytics {
 
 		// Execute query with dynamic parameters
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL is built with escaped table names and whitelisted values, all user inputs properly parameterized
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...$prepare_args ) );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, ...$prepare_args ) );
 
 		// Debug logging
 		$debug_manager = $this->core->get_debug_manager();
-		$debug_manager->log( 'get_list_items SQL query: ' . $wpdb->last_query, 'debug', 'analytics' );
+		$debug_manager->log( 'get_list_items SQL query: ' . Opti_Behavior_DB::db()->last_query, 'debug', 'analytics' );
 		$debug_manager->log( 'get_list_items returned ' . count( $rows ) . ' rows', 'debug', 'analytics' );
 		if ( ! empty( $rows ) ) {
 			$debug_manager->log( 'First row data: ' . wp_json_encode( $rows[0] ), 'debug', 'analytics' );
@@ -142,16 +142,18 @@ class Opti_Behavior_Heatmap_Analytics {
 		global $wpdb;
 
 		if ( ! $param['search'] ) {
-			$query = "SELECT COUNT( DISTINCT page_id2 ) FROM {$wpdb->prefix}optibehavior_events";
+			$query = "SELECT COUNT( DISTINCT page_id2 ) FROM " . Opti_Behavior_DB::table( 'events' );
 		} else {
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
 			$query = $wpdb->prepare(
-				"SELECT COUNT( DISTINCT page_id2 ) FROM {$wpdb->prefix}optibehavior_events AS e INNER JOIN ( SELECT id FROM {$wpdb->prefix}optibehavior_pages WHERE title LIKE %s OR url LIKE %s ) AS p ON ( e.page_id2 = p.id )",
+				"SELECT COUNT( DISTINCT page_id2 ) FROM " . Opti_Behavior_DB::table( 'events' ) . " AS e INNER JOIN ( SELECT id FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE title LIKE %s OR url LIKE %s ) AS p ON ( e.page_id2 = p.id )",
 				$param['search_title'],
 				$param['search_url']
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 		}
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Dynamic SQL with proper prepare
-		return (int) $wpdb->get_var( $query );
+		return (int) Opti_Behavior_DB::db()->get_var( $query );
 	}
 
 	/**
@@ -233,10 +235,11 @@ class Opti_Behavior_Heatmap_Analytics {
 			// Read from database
 			$debug_manager->log( 'get_click_heatmap: Reading from database', 'debug', 'analytics' );
 
-			$results = $wpdb->get_results( $wpdb->prepare(
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+			$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 				"SELECT x, y, width, height, x_normalized, y_normalized, viewport_width, viewport_height,
 						element_tag, element_id, element_class
-				FROM {$wpdb->prefix}optibehavior_events
+				FROM " . Opti_Behavior_DB::table( 'events' ) . "
 				WHERE page_id2 = %d AND event = %d
 				AND width BETWEEN %d AND %d
 				ORDER BY insert_at DESC",
@@ -245,21 +248,24 @@ class Opti_Behavior_Heatmap_Analytics {
 				$width_range[0],
 				$width_range[1]
 			) );
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
-			$debug_manager->log( 'get_click_heatmap: SQL query: ' . $wpdb->last_query, 'debug', 'analytics' );
+			$debug_manager->log( 'get_click_heatmap: SQL query: ' . Opti_Behavior_DB::db()->last_query, 'debug', 'analytics' );
 			$debug_manager->log( 'get_click_heatmap: Found ' . count( $results ) . ' raw events', 'debug', 'analytics' );
 
 			// Fallback: if nothing found within width accuracy, try without width constraint
 			if ( empty( $results ) ) {
-				$results = $wpdb->get_results( $wpdb->prepare(
+				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+				$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 					"SELECT x, y, width, height, x_normalized, y_normalized, viewport_width, viewport_height,
 							element_tag, element_id, element_class
-					FROM {$wpdb->prefix}optibehavior_events
+					FROM " . Opti_Behavior_DB::table( 'events' ) . "
 					WHERE page_id2 = %d AND event = %d
 					ORDER BY insert_at DESC",
 					$page_id,
 					$event_id
 				) );
+				// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 				$debug_manager->log( 'get_click_heatmap: Fallback (no width filter) found ' . count( $results ) . ' events', 'debug', 'analytics' );
 			}
 		}
@@ -352,23 +358,27 @@ class Opti_Behavior_Heatmap_Analytics {
 		$taxonomy_info = $this->detect_taxonomy_info( $url );
 
 		// Check if page exists by url2 (normalized URL)
-		$page_id = $wpdb->get_var( $wpdb->prepare(
-			"SELECT id FROM {$wpdb->prefix}optibehavior_pages WHERE url2 = %s ORDER BY id ASC LIMIT 1",
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$page_id = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+			"SELECT id FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE url2 = %s ORDER BY id ASC LIMIT 1",
 			$url2
 		) );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		// Fallback: check by original URL if url2 didn't match
 		if ( ! $page_id ) {
-			$page_id = $wpdb->get_var( $wpdb->prepare(
-				"SELECT id FROM {$wpdb->prefix}optibehavior_pages WHERE url = %s ORDER BY id ASC LIMIT 1",
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+			$page_id = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+				"SELECT id FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE url = %s ORDER BY id ASC LIMIT 1",
 				$url
 			) );
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 		}
 
 		if ( $page_id ) {
 			// Update existing page with proper title, url2, and taxonomy info
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_pages",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'pages' ),
 				array(
 					'url2'        => $url2,
 					'title'       => $proper_title,
@@ -386,8 +396,8 @@ class Opti_Behavior_Heatmap_Analytics {
 		}
 
 		// Create new page with proper title and taxonomy info
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_pages",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'pages' ),
 			array(
 				'url'         => $url,
 				'url2'        => $url2,
@@ -402,7 +412,7 @@ class Opti_Behavior_Heatmap_Analytics {
 			array( '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s', '%s' )
 		);
 
-		return (int) $wpdb->insert_id;
+		return (int) Opti_Behavior_DB::db()->insert_id;
 	}
 
 	/**

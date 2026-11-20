@@ -298,9 +298,10 @@ class Opti_Behavior_Heatmap_Session {
 		// canonicalization never happened at all. Same clock on both sides now.
 		$window_start = gmdate( 'Y-m-d H:i:s', strtotime( current_time( 'mysql' ) ) - ( 30 * MINUTE_IN_SECONDS ) );
 
-		$canonical_sid = $wpdb->get_var(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$canonical_sid = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT id FROM {$wpdb->prefix}optibehavior_sessions
+				"SELECT id FROM " . Opti_Behavior_DB::table( 'sessions' ) . "
 				 WHERE visitor_id = %s
 				 AND start_time >= %s
 				 ORDER BY start_time ASC, id ASC
@@ -309,6 +310,7 @@ class Opti_Behavior_Heatmap_Session {
 				$window_start
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		if ( ! empty( $canonical_sid ) ) {
 			return (string) $canonical_sid;
@@ -557,15 +559,17 @@ class Opti_Behavior_Heatmap_Session {
 		$visitor_id = isset( $data['visitor_id'] ) ? $data['visitor_id'] : '';
 
 		// Check if session already exists
-		$existing_session = $wpdb->get_row( $wpdb->prepare(
-			"SELECT * FROM {$wpdb->prefix}optibehavior_sessions WHERE id = %s",
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$existing_session = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+			"SELECT * FROM " . Opti_Behavior_DB::table( 'sessions' ) . " WHERE id = %s",
 			$session_id
 		) );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		if ( $existing_session ) {
 			// Update existing session (update end_time to track activity)
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_sessions",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'sessions' ),
 				array(
 					'end_time' => current_time( 'mysql' ),
 				),
@@ -598,8 +602,9 @@ class Opti_Behavior_Heatmap_Session {
 			// the just-created row and defeating the dedup.
 			$active_cutoff = gmdate( 'Y-m-d H:i:s', current_time( 'timestamp' ) - 30 * MINUTE_IN_SECONDS );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-			$canonical_sid = $wpdb->get_var( $wpdb->prepare(
-				"SELECT id FROM {$wpdb->prefix}optibehavior_sessions
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+			$canonical_sid = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+				"SELECT id FROM " . Opti_Behavior_DB::table( 'sessions' ) . "
 				 WHERE visitor_id = %s
 				 AND start_time >= %s
 				 ORDER BY start_time ASC, id ASC
@@ -607,11 +612,12 @@ class Opti_Behavior_Heatmap_Session {
 				$visitor_id,
 				$active_cutoff
 			) );
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 			if ( ! empty( $canonical_sid ) ) {
 				// Reuse the existing active session: touch its activity timestamp,
 				// do NOT insert a new row.
-				$wpdb->update(
-					"{$wpdb->prefix}optibehavior_sessions",
+				Opti_Behavior_DB::db()->update(
+					Opti_Behavior_DB::table( 'sessions' ),
 					array(
 						'end_time' => current_time( 'mysql' ),
 					),
@@ -647,8 +653,8 @@ class Opti_Behavior_Heatmap_Session {
 				'is_bounce'    => 1,
 			);
 
-			$inserted = $wpdb->insert(
-				"{$wpdb->prefix}optibehavior_sessions",
+			$inserted = Opti_Behavior_DB::db()->insert(
+				Opti_Behavior_DB::table( 'sessions' ),
 				$session_data,
 				array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d' )
 			);
@@ -663,7 +669,7 @@ class Opti_Behavior_Heatmap_Session {
 				$debug_manager = $this->core->get_debug_manager();
 				if ( $debug_manager ) {
 					$debug_manager->log(
-						'Session insert FAILED for ' . $session_id . '. DB error: ' . $wpdb->last_error,
+						'Session insert FAILED for ' . $session_id . '. DB error: ' . Opti_Behavior_DB::db()->last_error,
 						'error',
 						'session'
 					);
@@ -693,10 +699,12 @@ class Opti_Behavior_Heatmap_Session {
 	public function track_visitor( $data, $is_new_session = true ) {
 		global $wpdb;
 
-		$existing = $wpdb->get_row( $wpdb->prepare(
-			"SELECT * FROM {$wpdb->prefix}optibehavior_visitors WHERE id = %s",
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$existing = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+			"SELECT * FROM " . Opti_Behavior_DB::table( 'visitors' ) . " WHERE id = %s",
 			$data['visitor_id']
 		) );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		if ( $existing ) {
 			// Always update the last-seen timestamp.
@@ -715,8 +723,8 @@ class Opti_Behavior_Heatmap_Session {
 				$formats[] = '%d';
 			}
 
-			$wpdb->update(
-				"{$wpdb->prefix}optibehavior_visitors",
+			Opti_Behavior_DB::db()->update(
+				Opti_Behavior_DB::table( 'visitors' ),
 				$update,
 				array( 'id' => $data['visitor_id'] ),
 				$formats,
@@ -740,8 +748,8 @@ class Opti_Behavior_Heatmap_Session {
 				'language'        => isset( $data['language'] ) ? $data['language'] : '',
 			);
 
-			$wpdb->insert(
-				"{$wpdb->prefix}optibehavior_visitors",
+			Opti_Behavior_DB::db()->insert(
+				Opti_Behavior_DB::table( 'visitors' ),
 				$visitor_data,
 				array( '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s' )
 			);
@@ -767,8 +775,8 @@ class Opti_Behavior_Heatmap_Session {
 			'scroll_depth' => isset( $data['scroll_depth'] ) ? $data['scroll_depth'] : 0,
 		);
 
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_pageviews",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'pageviews' ),
 			$pageview_data,
 			array( '%s', '%s', '%d', '%s', '%s', '%s', '%d', '%d' )
 		);
@@ -940,8 +948,8 @@ class Opti_Behavior_Heatmap_Session {
 	public function update_session_end( $session_id, $duration ) {
 		global $wpdb;
 
-		$wpdb->update(
-			"{$wpdb->prefix}optibehavior_sessions",
+		Opti_Behavior_DB::db()->update(
+			Opti_Behavior_DB::table( 'sessions' ),
 			array(
 				'end_time' => current_time( 'mysql' ),
 				'duration' => $duration,
@@ -1017,8 +1025,8 @@ class Opti_Behavior_Heatmap_Session {
 		);
 
 		// Database storage mode - save to database
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_events",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'events' ),
 			$event_data,
 			array( '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%f', '%f', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%f', '%f', '%s' )
 		);
@@ -1059,8 +1067,8 @@ class Opti_Behavior_Heatmap_Session {
 			'created_at'   => current_time( 'mysql' ),
 		);
 
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_referrers",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'referrers' ),
 			$referrer_data,
 			array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
@@ -1089,8 +1097,8 @@ class Opti_Behavior_Heatmap_Session {
 			'created_at'    => current_time( 'mysql' ),
 		);
 
-		$wpdb->insert(
-			"{$wpdb->prefix}optibehavior_outbound_clicks",
+		Opti_Behavior_DB::db()->insert(
+			Opti_Behavior_DB::table( 'outbound_clicks' ),
 			$click_data,
 			array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s' )
 		);
@@ -1154,7 +1162,8 @@ class Opti_Behavior_Heatmap_Session {
 		// Get referrer data from sessions table, excluding internal referrers.
 		// Internal referrers (same site domain) are reclassified as 'direct' so the
 		// site's own URL never appears as a referring website.
-		$sessions = $wpdb->get_results( $wpdb->prepare(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		$sessions = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT
 				CASE
 					WHEN s.referrer IS NULL OR TRIM(s.referrer) = '' THEN NULL
@@ -1171,8 +1180,8 @@ class Opti_Behavior_Heatmap_Session {
 				COALESCE(NULLIF(TRIM(s.utm_medium), ''), NULL) as utm_medium,
 				COALESCE(NULLIF(TRIM(s.utm_campaign), ''), NULL) as utm_campaign,
 				MAX(s.start_time) as last_visit
-			 FROM {$wpdb->prefix}optibehavior_sessions s
-			 INNER JOIN {$wpdb->prefix}optibehavior_pageviews pv ON s.id = pv.session_id
+			 FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+			 INNER JOIN " . Opti_Behavior_DB::table( 'pageviews' ) . " pv ON s.id = pv.session_id
 			 WHERE pv.page_id = %d
 			 GROUP BY referrer_url,
 					  referrer_type,
@@ -1186,6 +1195,7 @@ class Opti_Behavior_Heatmap_Session {
 			$page_id,
 			$limit
 		), ARRAY_A );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 
 		return $sessions;
 	}
@@ -1200,16 +1210,18 @@ class Opti_Behavior_Heatmap_Session {
 	public function get_page_outbound_clicks( $page_id, $limit = 10 ) {
 		global $wpdb;
 
-		return $wpdb->get_results( $wpdb->prepare(
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+		return Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT target_url, click_type, COUNT(*) as count,
 			        element_tag, element_text,
 			        MAX(created_at) as last_click
-			 FROM {$wpdb->prefix}optibehavior_outbound_clicks
+			 FROM " . Opti_Behavior_DB::table( 'outbound_clicks' ) . "
 			 WHERE page_id = %d
 			 GROUP BY target_url, click_type
 			 ORDER BY count DESC, last_click DESC
 			 LIMIT %d",
 			$page_id, $limit
 		), ARRAY_A );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 	}
 }

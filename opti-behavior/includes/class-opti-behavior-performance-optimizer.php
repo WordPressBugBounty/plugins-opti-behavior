@@ -63,20 +63,20 @@ class OptiBehavior_Performance_Optimizer {
 
 		// Add watched columns to recordings table if they don't exist
 		self::add_column_if_not_exists(
-			"{$wpdb->prefix}optibehavior_recordings",
+			Opti_Behavior_DB::table( 'recordings' ),
 			'watched',
 			'ALTER TABLE %s ADD COLUMN watched tinyint(1) DEFAULT 0'
 		);
 
 		self::add_column_if_not_exists(
-			"{$wpdb->prefix}optibehavior_recordings",
+			Opti_Behavior_DB::table( 'recordings' ),
 			'watched_at',
 			'ALTER TABLE %s ADD COLUMN watched_at datetime DEFAULT NULL'
 		);
 
 		// Add indexes to sessions table for better JOIN performance
 		self::add_index_if_not_exists(
-			"{$wpdb->prefix}optibehavior_sessions",
+			Opti_Behavior_DB::table( 'sessions' ),
 			'idx_sessions_visitor_start',
 			'CREATE INDEX idx_sessions_visitor_start ON %s (visitor_id, start_time)'
 		);
@@ -97,7 +97,7 @@ class OptiBehavior_Performance_Optimizer {
 		global $wpdb;
 
 		// Check if column exists
-		$exists = $wpdb->get_var(
+		$exists = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(1)
 				FROM information_schema.COLUMNS
@@ -133,7 +133,7 @@ class OptiBehavior_Performance_Optimizer {
 		global $wpdb;
 
 		// Check if index exists
-		$exists = $wpdb->get_var(
+		$exists = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(1)
 				FROM information_schema.STATISTICS
@@ -166,17 +166,17 @@ class OptiBehavior_Performance_Optimizer {
 		global $wpdb;
 
 		$tables = array(
-			"{$wpdb->prefix}optibehavior_recordings",
-			"{$wpdb->prefix}optibehavior_sessions",
-			"{$wpdb->prefix}optibehavior_visitors",
-			"{$wpdb->prefix}optibehavior_pages",
-			"{$wpdb->prefix}optibehavior_pageviews",
-			"{$wpdb->prefix}optibehavior_events",
+			Opti_Behavior_DB::table( 'recordings' ),
+			Opti_Behavior_DB::table( 'sessions' ),
+			Opti_Behavior_DB::table( 'visitors' ),
+			Opti_Behavior_DB::table( 'pages' ),
+			Opti_Behavior_DB::table( 'pageviews' ),
+			Opti_Behavior_DB::table( 'events' ),
 		);
 
 		foreach ( $tables as $table ) {
 			// Check if table exists
-			$table_exists = $wpdb->get_var(
+			$table_exists = Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(1) 
 					FROM information_schema.TABLES 
@@ -191,16 +191,37 @@ class OptiBehavior_Performance_Optimizer {
 				// rebuild — minutes of blocking work on a large table. Skip it
 				// for large tables; it is a defrag nicety, not a correctness
 				// requirement (InnoDB reclaims space incrementally anyway).
-				$row_estimate = (int) $wpdb->get_var(
+				$size = Opti_Behavior_DB::db()->get_row(
 					$wpdb->prepare(
-						'SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
+						'SELECT COALESCE( TABLE_ROWS, 0 ) AS table_rows, COALESCE( DATA_LENGTH, 0 ) AS data_length, COALESCE( INDEX_LENGTH, 0 ) AS index_length
+						FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
 						$table
-					)
+					),
+					ARRAY_A
 				);
+
+				$row_estimate = is_array( $size ) ? absint( $size['table_rows'] ) : 0;
+				$table_bytes  = is_array( $size ) ? absint( $size['data_length'] ) + absint( $size['index_length'] ) : 0;
+
 				if ( $row_estimate > 100000 ) {
 					continue;
 				}
-				$wpdb->query(
+
+				// OPT-3374: rows are not size. A recordings table of 50 000 rows
+				// can weigh gigabytes, so the same byte limit as every other
+				// automatic OPTIMIZE applies (256 MB, filter
+				// `opti_behavior_auto_optimize_max_bytes`).
+				if ( class_exists( 'Opti_Behavior_Smart_Cleanup_Service' ) ) {
+					if ( Opti_Behavior_Smart_Cleanup_Service::auto_optimize_blocked( $table_bytes, true ) ) {
+						continue;
+					}
+				} else {
+					$max_bytes = (int) apply_filters( 'opti_behavior_auto_optimize_max_bytes', 268435456 );
+					if ( $max_bytes > 0 && $table_bytes > $max_bytes ) {
+						continue;
+					}
+				}
+				Opti_Behavior_DB::db_for( $table )->query(
 					// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- OPTIMIZE TABLE does not support placeholders. Table name from controlled list.
 					"OPTIMIZE TABLE {$table}"
 				);

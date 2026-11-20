@@ -75,6 +75,10 @@ class Opti_Behavior_Heatmap_Frontend {
 	 * @since 1.0.0
 	 */
 	private function init_hooks() {
+		// OPT-3242: read the options the trackers need in ONE query, before
+		// anything asks for them one by one.
+		add_action( 'wp_enqueue_scripts', array( $this, 'prime_frontend_options' ), 0 );
+
 		add_action( 'wp_enqueue_scripts', array( $this, 'register_scripts' ) );
 		add_action( 'wp_enqueue_scripts', array( $this, 'wp_enqueue_scripts' ) );
 
@@ -102,6 +106,51 @@ class Opti_Behavior_Heatmap_Frontend {
 
 		// Page X-Ray thumbnail render: no script at all (see the method).
 		add_action( 'template_redirect', array( $this, 'maybe_strip_scripts_for_xray_preview' ), 0 );
+	}
+
+	/**
+	 * Read the options the frontend trackers need in one query.
+	 *
+	 * OPT-3242: those options are not autoloaded, so each `get_option()` was
+	 * one more query on every page view (measured: 7 of the 48 plugin queries
+	 * of a front page view, Free + Pro). `wp_prime_option_caches()` (WordPress
+	 * 6.4) reads them all at once and puts them in the request cache, so the
+	 * later `get_option()` calls cost nothing. Nothing is written, and on an
+	 * older WordPress the behaviour is simply unchanged.
+	 *
+	 * Pro (and any add-on) adds its own names through
+	 * `opti_behavior_frontend_primed_options`.
+	 *
+	 * @since 1.11.1
+	 * @return void
+	 */
+	public function prime_frontend_options() {
+		if ( ! function_exists( 'wp_prime_option_caches' ) ) {
+			return;
+		}
+
+		$options = array(
+			'opti_behavior_settings',
+			'opti_behavior_errors_tracking_settings',
+			'opti_behavior_form_analytics_settings',
+		);
+
+		// The anonymous salt of the day (one option per UTC day).
+		if ( class_exists( 'Opti_Behavior_Heatmap_Session' ) ) {
+			$options[] = Opti_Behavior_Heatmap_Session::ANON_SALT_OPTION_PREFIX . gmdate( 'Ymd' );
+		}
+
+		/**
+		 * Filters the options read in one query at the start of a page view.
+		 *
+		 * @since 1.11.1
+		 * @param array $options Option names.
+		 */
+		$options = apply_filters( 'opti_behavior_frontend_primed_options', $options );
+
+		if ( is_array( $options ) && ! empty( $options ) ) {
+			wp_prime_option_caches( array_values( array_unique( array_filter( array_map( 'strval', $options ) ) ) ) );
+		}
 	}
 
 	/**
@@ -563,11 +612,23 @@ class Opti_Behavior_Heatmap_Frontend {
 			true
 		);
 
+		// Register the html2canvas copy shipped with the plugin. The capture
+		// script declares it as a dependency so the library is always loaded
+		// from this plugin's own URL (same origin) and never from a URL the
+		// request could choose.
+		wp_register_script(
+			'opti-behavior-html2canvas',
+			OPTI_BEHAVIOR_HEATMAP_ASSETS_URL . 'js/html2canvas.min.js',
+			array(),
+			$version,
+			true
+		);
+
 		// Register heatmap capture script (for downloading heatmap as image)
 		wp_register_script(
 			'opti-behavior-heatmap-capture',
 			OPTI_BEHAVIOR_HEATMAP_ASSETS_URL . 'js/heatmap-capture.js',
-			array(),
+			array( 'opti-behavior-html2canvas' ),
 			$version,
 			true
 		);
@@ -647,9 +708,15 @@ class Opti_Behavior_Heatmap_Frontend {
 			}
 		}
 
-		// Check if this is a heatmap capture request (for downloading heatmap as image)
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- GET parameter used for capture mode (read-only check)
+		// Check if this is a heatmap capture request (for downloading heatmap as image).
+		// Capture mode is an administrator tool: the script is only enqueued for a
+		// user who may view the heatmaps AND with a valid nonce in the URL. Without
+		// both, nothing is printed at all (the request is treated as a normal view).
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Capability + nonce are both checked by self::capture_mode_allowed().
 		if ( isset( $_GET['opti_capture_mode'] ) && '1' === $_GET['opti_capture_mode'] ) {
+			if ( ! $this->capture_mode_allowed() ) {
+				return;
+			}
 			wp_enqueue_script( 'opti-behavior-heatmap-capture' );
 			return;
 		}
@@ -672,6 +739,59 @@ class Opti_Behavior_Heatmap_Frontend {
 		} elseif ( $this->is_reporting_page() ) {
 			$this->enqueue_report_scripts();
 		}
+	}
+
+	/**
+	 * Nonce action protecting heatmap capture mode.
+	 *
+	 * @since 1.11.1
+	 *
+	 * @return string Nonce action name.
+	 */
+	public static function capture_mode_nonce_action() {
+		return 'opti_behavior_heatmap_capture';
+	}
+
+	/**
+	 * Query arguments that turn a front-end URL into a capture-mode URL.
+	 *
+	 * Any admin feature opening the capture window must merge these arguments,
+	 * otherwise the capture script is not printed.
+	 *
+	 * @since 1.11.1
+	 *
+	 * @return array Query arguments, nonce included.
+	 */
+	public static function capture_mode_url_args() {
+		return array(
+			'opti_capture_mode'  => '1',
+			'opti_capture_nonce' => wp_create_nonce( self::capture_mode_nonce_action() ),
+		);
+	}
+
+	/**
+	 * Whether the current request may run heatmap capture mode.
+	 *
+	 * Capture mode loads an extra script that reads the page and sends an image
+	 * back to its opener. It is reserved to a logged-in administrator holding a
+	 * valid nonce: a plain visitor (or a logged-in administrator following a
+	 * crafted link) gets nothing.
+	 *
+	 * @since 1.11.1
+	 *
+	 * @return bool True when both the capability and the nonce check pass.
+	 */
+	protected function capture_mode_allowed() {
+		if ( ! is_user_logged_in() || ! current_user_can( 'manage_options' ) ) {
+			return false;
+		}
+
+		$nonce = isset( $_GET['opti_capture_nonce'] ) ? sanitize_text_field( wp_unslash( $_GET['opti_capture_nonce'] ) ) : '';
+		if ( '' === $nonce ) {
+			return false;
+		}
+
+		return (bool) wp_verify_nonce( $nonce, self::capture_mode_nonce_action() );
 	}
 
 	/**
@@ -1216,7 +1336,15 @@ class Opti_Behavior_Heatmap_Frontend {
 			return;
 		}
 
-		// Collect goals for all active tests.
+		// Collect goals for all active tests. OPT-3242: one query for every
+		// test instead of one query per test (200 running tests = 200 queries
+		// on each page view).
+		$opti_behavior_goal_test_ids = array();
+		foreach ( $active_tests as $test ) {
+			$opti_behavior_goal_test_ids[] = (int) $test->id;
+		}
+		Opti_Behavior_AB_Test_Database::prime_goals_cache( $opti_behavior_goal_test_ids );
+
 		$all_goals = array();
 		foreach ( $active_tests as $test ) {
 			$goals = Opti_Behavior_AB_Test_Database::get_goals( (int) $test->id );

@@ -488,9 +488,9 @@ class Opti_Behavior_Reports_Screen {
 	 */
 	public static function has_visits() {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_sessions';
+		$table = Opti_Behavior_DB::table( 'sessions' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name built from the prefix; one row, no user input.
-		$found = $wpdb->get_var( "SELECT 1 FROM `{$table}` LIMIT 1" );
+		$found = Opti_Behavior_DB::db()->get_var( "SELECT 1 FROM `{$table}` LIMIT 1" );
 
 		return null !== $found;
 	}

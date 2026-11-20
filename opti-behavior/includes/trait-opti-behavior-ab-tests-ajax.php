@@ -390,10 +390,10 @@ trait Opti_Behavior_AB_Tests_Ajax {
 
 		if ( ! empty( $test_ids ) ) {
 			$placeholders       = implode( ',', array_fill( 0, count( $test_ids ), '%d' ) );
-			$impressions_table  = esc_sql( $wpdb->prefix . 'optibehavior_ab_impressions' );
-			$conversions_table  = esc_sql( $wpdb->prefix . 'optibehavior_ab_conversions' );
-			$goals_table        = esc_sql( $wpdb->prefix . 'optibehavior_ab_goals' );
-			$variants_table     = esc_sql( $wpdb->prefix . 'optibehavior_ab_variants' );
+			$impressions_table  = esc_sql( Opti_Behavior_DB::table( 'ab_impressions' ) );
+			$conversions_table  = esc_sql( Opti_Behavior_DB::table( 'ab_conversions' ) );
+			$goals_table        = esc_sql( Opti_Behavior_DB::table( 'ab_goals' ) );
+			$variants_table     = esc_sql( Opti_Behavior_DB::table( 'ab_variants' ) );
 			$exclude_spam     = $this->resolve_ab_spam_exclusion_from_request();
 			$imp_spam_where   = Opti_Behavior_AB_Test_Database::get_ab_spam_session_filter_sql( 'i', $exclude_spam );
 			$conv_spam_where  = Opti_Behavior_AB_Test_Database::get_ab_spam_session_filter_sql( 'c', $exclude_spam );
@@ -401,7 +401,7 @@ trait Opti_Behavior_AB_Tests_Ajax {
 			// Impressions per test.
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$sql_imp = "SELECT i.test_id, COUNT(*) AS total_impressions FROM {$impressions_table} i WHERE i.test_id IN ({$placeholders}){$imp_spam_where} GROUP BY i.test_id";
-			$rows_imp = $wpdb->get_results( $wpdb->prepare( $sql_imp, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			$rows_imp = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql_imp, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			foreach ( (array) $rows_imp as $opti_ab_row ) {
 				$impressions_by_test[ (int) $opti_ab_row->test_id ] = (int) $opti_ab_row->total_impressions;
 			}
@@ -409,7 +409,7 @@ trait Opti_Behavior_AB_Tests_Ajax {
 			// Conversions per test.
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$sql_conv = "SELECT c.test_id, COUNT(*) AS total_conversions FROM {$conversions_table} c WHERE c.test_id IN ({$placeholders}){$conv_spam_where} GROUP BY c.test_id";
-			$rows_conv = $wpdb->get_results( $wpdb->prepare( $sql_conv, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			$rows_conv = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql_conv, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			foreach ( (array) $rows_conv as $opti_ab_row ) {
 				$conversions_by_test[ (int) $opti_ab_row->test_id ] = (int) $opti_ab_row->total_conversions;
 			}
@@ -421,7 +421,7 @@ trait Opti_Behavior_AB_Tests_Ajax {
 				INNER JOIN {$goals_table} g ON g.id = c.goal_id AND g.test_id = c.test_id AND g.is_primary = 1
 				WHERE c.test_id IN ({$placeholders}){$conv_spam_where}
 				GROUP BY c.test_id";
-			$rows_primary_conv = $wpdb->get_results( $wpdb->prepare( $sql_primary_conv, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			$rows_primary_conv = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql_primary_conv, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			foreach ( (array) $rows_primary_conv as $opti_ab_row ) {
 				$primary_conversions_by_test[ (int) $opti_ab_row->test_id ] = (int) $opti_ab_row->primary_conversions;
 			}
@@ -429,10 +429,10 @@ trait Opti_Behavior_AB_Tests_Ajax {
 			// Winner variant name per test (only for tests that have one).
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$sql_win = "SELECT t.id AS test_id, v.name AS variant_name
-				FROM {$wpdb->prefix}optibehavior_ab_tests t
+				FROM " . Opti_Behavior_DB::table( 'ab_tests' ) . " t
 				INNER JOIN {$variants_table} v ON v.id = t.winner_variant_id
 				WHERE t.id IN ({$placeholders}) AND t.winner_variant_id IS NOT NULL";
-			$rows_win = $wpdb->get_results( $wpdb->prepare( $sql_win, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			$rows_win = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql_win, $test_ids ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			foreach ( (array) $rows_win as $opti_ab_row ) {
 				$winners_by_test[ (int) $opti_ab_row->test_id ] = (string) $opti_ab_row->variant_name;
 			}
@@ -449,12 +449,12 @@ trait Opti_Behavior_AB_Tests_Ajax {
 		unset( $opti_ab_test );
 
 		// Lifetime total impressions across every non-deleted test.
-		$tests_table       = esc_sql( $wpdb->prefix . 'optibehavior_ab_tests' );
-		$impressions_table = esc_sql( $wpdb->prefix . 'optibehavior_ab_impressions' );
+		$tests_table       = esc_sql( Opti_Behavior_DB::table( 'ab_tests' ) );
+		$impressions_table = esc_sql( Opti_Behavior_DB::table( 'ab_impressions' ) );
 		$grand_spam_where = Opti_Behavior_AB_Test_Database::get_ab_spam_session_filter_sql( 'i', $this->resolve_ab_spam_exclusion_from_request() );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names are $wpdb->prefix + hardcoded identifiers, escaped with esc_sql(); no user input.
 		$sql_grand = "SELECT COUNT(*) FROM {$impressions_table} i INNER JOIN {$tests_table} t ON t.id = i.test_id WHERE t.status <> 'deleted'{$grand_spam_where}";
-		$grand_total_impressions = (int) $wpdb->get_var( $sql_grand ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- No user input; table names hardcoded and escaped with esc_sql().
+		$grand_total_impressions = (int) Opti_Behavior_DB::db()->get_var( $sql_grand ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- No user input; table names hardcoded and escaped with esc_sql().
 
 		wp_send_json_success( array(
 			'tests' => $tests,
@@ -1068,8 +1068,8 @@ trait Opti_Behavior_AB_Tests_Ajax {
 		}
 
 		global $wpdb;
-		$table   = esc_sql( $wpdb->prefix . 'optibehavior_ab_variants' );
-		$variant = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $variant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$table   = esc_sql( Opti_Behavior_DB::table( 'ab_variants' ) );
+		$variant = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $variant_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		if ( ! $variant ) {
 			wp_send_json_error( array( 'message' => __( 'Variant not found.', 'opti-behavior' ) ) );
@@ -1082,7 +1082,7 @@ trait Opti_Behavior_AB_Tests_Ajax {
 		}
 		$merged = array_merge( $existing, $new_data );
 
-		$result = $wpdb->update(
+		$result = Opti_Behavior_DB::db()->update(
 			$table,
 			array( 'variant_data' => wp_json_encode( $merged ) ),
 			array( 'id' => $variant_id ),
@@ -1389,10 +1389,10 @@ trait Opti_Behavior_AB_Tests_Ajax {
 		}
 
 		global $wpdb;
-		$impressions_table = esc_sql( $wpdb->prefix . 'optibehavior_ab_impressions' );
+		$impressions_table = esc_sql( Opti_Behavior_DB::table( 'ab_impressions' ) );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$impression_visitor_id = $wpdb->get_var(
+		$impression_visitor_id = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT visitor_id FROM {$impressions_table} WHERE test_id = %d AND variant_id = %d AND session_id = %s ORDER BY id DESC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				$test_id,

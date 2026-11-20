@@ -117,8 +117,7 @@ class Opti_Behavior_Heatmap_Storage {
 	 * Initialize storage directory
 	 */
 	private function init_storage_directory() {
-		$upload_dir = wp_upload_dir();
-		$this->base_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$this->base_dir = Opti_Behavior_Storage_Location::base_dir();
 
 		// Create base directory if it doesn't exist
 		if ( ! file_exists( $this->base_dir ) ) {
@@ -1081,11 +1080,11 @@ class Opti_Behavior_Heatmap_Storage {
 	 */
 	private function update_url_hash_mapping( $url_hash, $metadata, $type, $count ) {
 		global $wpdb;
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// Check if table exists
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 
 		if ( ! $table_exists ) {
 			return;
@@ -1100,7 +1099,7 @@ class Opti_Behavior_Heatmap_Storage {
 
 		// Check if record exists
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$existing = $wpdb->get_row(
+		$existing = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT id, page_id, url, click_count, move_count, scroll_count FROM {$table_name} WHERE url_hash = %s",
 				$url_hash
@@ -1169,7 +1168,7 @@ class Opti_Behavior_Heatmap_Storage {
 			}
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$wpdb->update(
+			Opti_Behavior_DB::db()->update(
 				$table_name,
 				$update_data,
 				array( 'id' => $existing->id ),
@@ -1191,7 +1190,7 @@ class Opti_Behavior_Heatmap_Storage {
 			);
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$wpdb->insert(
+			Opti_Behavior_DB::db()->insert(
 				$table_name,
 				$insert_data,
 				array( '%d', '%s', '%s', '%s', '%s', '%d', '%d', '%d', '%s' )
@@ -1206,7 +1205,7 @@ class Opti_Behavior_Heatmap_Storage {
 			// duplicate exists.
 			if ( $page_id > 0 ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-				$row_count = (int) $wpdb->get_var(
+				$row_count = (int) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare( "SELECT COUNT(*) FROM {$table_name} WHERE page_id = %d", $page_id )
 				);
 				if ( $row_count > 1 ) {
@@ -1307,8 +1306,8 @@ class Opti_Behavior_Heatmap_Storage {
 	 */
 	public function repair_query_variant_mappings( $after_id = 0, $limit = 200 ) {
 		global $wpdb;
-		$map_table   = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$pages_table = $wpdb->prefix . 'optibehavior_pages';
+		$map_table   = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$pages_table = Opti_Behavior_DB::table( 'pages' );
 		$result      = array(
 			'repaired' => 0,
 			'cursor'   => (int) $after_id,
@@ -1317,11 +1316,11 @@ class Opti_Behavior_Heatmap_Storage {
 		$limit       = max( 1, (int) $limit );
 
 		// Table names from $wpdb->prefix; bounded maintenance batch (sniffs are disabled for the whole file, see the header).
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $map_table ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $map_table ) ) ) {
 			return $result;
 		}
 
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, page_id, url_hash, url FROM {$map_table} WHERE id > %d AND url LIKE %s ORDER BY id ASC LIMIT %d",
 				(int) $after_id,
@@ -1356,7 +1355,7 @@ class Opti_Behavior_Heatmap_Storage {
 				$order = 'CASE WHEN post_id = %d THEN 0 WHEN post_id > 0 THEN 1 ELSE 2 END, id ASC';
 				$args[] = $front_id;
 			}
-			$candidates = $wpdb->get_results(
+			$candidates = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT id, url FROM {$pages_table} WHERE url IN ({$ph}) OR url2 IN ({$ph}) ORDER BY {$order} LIMIT 10",
 					...$args
@@ -1378,7 +1377,7 @@ class Opti_Behavior_Heatmap_Storage {
 				continue;
 			}
 
-			$owner = (int) $wpdb->get_var(
+			$owner = (int) Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(*) FROM {$map_table} WHERE page_id = %d AND id <> %d",
 					(int) $target['id'],
@@ -1402,7 +1401,7 @@ class Opti_Behavior_Heatmap_Storage {
 				$data['daily_synced_at'] = null;
 				$format[]                = '%s';
 			}
-			if ( false !== $wpdb->update( $map_table, $data, array( 'id' => (int) $row['id'] ), $format, array( '%d' ) ) ) {
+			if ( false !== Opti_Behavior_DB::db()->update( $map_table, $data, array( 'id' => (int) $row['id'] ), $format, array( '%d' ) ) ) {
 				++$result['repaired'];
 				$touched[] = (int) $row['page_id'];
 				$touched[] = (int) $target['id'];
@@ -1444,7 +1443,7 @@ class Opti_Behavior_Heatmap_Storage {
 			return 0;
 		}
 
-		$table_name   = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name   = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$placeholders = implode( ',', array_fill( 0, count( $page_ids ), '%d' ) );
 
 		// Also invalidate the per-day index rows (spec §P1/§P4): data mutations
@@ -1455,7 +1454,7 @@ class Opti_Behavior_Heatmap_Storage {
 			: 'agg_synced_at = NULL';
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; analytics queries.
-		$updated = $wpdb->query(
+		$updated = Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"UPDATE {$table_name} SET {$set_clause} WHERE page_id IN ({$placeholders})",
 				...$page_ids
@@ -1518,13 +1517,13 @@ class Opti_Behavior_Heatmap_Storage {
 			return 0;
 		}
 
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$set_clause = $this->heatmap_daily_columns_exist()
 			? 'agg_synced_at = NULL, daily_synced_at = NULL'
 			: 'agg_synced_at = NULL';
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; no user input.
-		$updated = $wpdb->query( "UPDATE {$table_name} SET {$set_clause}" );
+		$updated = Opti_Behavior_DB::db()->query( "UPDATE {$table_name} SET {$set_clause}" );
 
 		return false !== $updated ? absint( $updated ) : 0;
 	}
@@ -1565,10 +1564,10 @@ class Opti_Behavior_Heatmap_Storage {
 			return $result;
 		}
 
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; analytics query.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, url_hash, url, click_count, move_count, scroll_count, last_data_at
 				FROM {$table_name} WHERE page_id = %d ORDER BY id ASC",
@@ -1582,9 +1581,9 @@ class Opti_Behavior_Heatmap_Storage {
 
 		// Resolve the page's current canonical URL + its hash.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; analytics query.
-		$canonical_url = $wpdb->get_var(
+		$canonical_url = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT url FROM {$wpdb->prefix}optibehavior_pages WHERE id = %d",
+				"SELECT url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d",
 				$page_id
 			)
 		);
@@ -1642,7 +1641,7 @@ class Opti_Behavior_Heatmap_Storage {
 			$this->archive_orphaned_hash_dir( (string) $r->url_hash );
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Removing a de-duplicated mapping row.
-			$deleted = $wpdb->delete( $table_name, array( 'id' => (int) $r->id ), array( '%d' ) );
+			$deleted = Opti_Behavior_DB::db()->delete( $table_name, array( 'id' => (int) $r->id ), array( '%d' ) );
 			if ( false !== $deleted && $deleted > 0 ) {
 				++$result['removed'];
 				$result['orphaned_hashes'][] = (string) $r->url_hash;
@@ -1654,7 +1653,7 @@ class Opti_Behavior_Heatmap_Storage {
 			// aggregates on the next dashboard load.
 			if ( $this->heatmap_agg_columns_exist() ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate staleness marker.
-				$wpdb->update( $table_name, array( 'agg_synced_at' => null ), array( 'id' => $keeper_id ), array( '%s' ), array( '%d' ) );
+				Opti_Behavior_DB::db()->update( $table_name, array( 'agg_synced_at' => null ), array( 'id' => $keeper_id ), array( '%s' ), array( '%d' ) );
 			}
 
 			// Drop the per-page url-hash caches so readers see the collapsed set.
@@ -2044,12 +2043,12 @@ class Opti_Behavior_Heatmap_Storage {
 		$result['hashes'] = array_keys( $affected_hashes );
 
 		// Resolve affected page ids from the mapping table.
-		$pages_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$pages_table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Existence probe for fixed plugin table.
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $pages_table ) ) ) {
+		if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $pages_table ) ) ) {
 			$placeholders = implode( ',', array_fill( 0, count( $result['hashes'] ), '%s' ) );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; values prepared.
-			$page_ids = $wpdb->get_col(
+			$page_ids = Opti_Behavior_DB::db()->get_col(
 				$wpdb->prepare(
 					"SELECT DISTINCT page_id FROM {$pages_table} WHERE LOWER(url_hash) IN ({$placeholders})",
 					...$result['hashes']
@@ -2124,11 +2123,11 @@ class Opti_Behavior_Heatmap_Storage {
 
 		$result = array( 'removed' => 0, 'affected' => array(), 'orphaned_hashes' => array() );
 
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$pages_table = $wpdb->prefix . 'optibehavior_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$pages_table = Opti_Behavior_DB::table( 'pages' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Identifiers from $wpdb->prefix; analytics maintenance query.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			"SELECT h.id, h.page_id, h.url_hash, h.url, p.url AS canonical_url
 			FROM {$table_name} h
 			LEFT JOIN {$pages_table} p ON p.id = h.page_id"
@@ -2168,7 +2167,7 @@ class Opti_Behavior_Heatmap_Storage {
 			}
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Removing a stale QA mapping row.
-			$deleted = $wpdb->delete( $table_name, array( 'id' => (int) $r->id ), array( '%d' ) );
+			$deleted = Opti_Behavior_DB::db()->delete( $table_name, array( 'id' => (int) $r->id ), array( '%d' ) );
 			if ( false !== $deleted && $deleted > 0 ) {
 				++$result['removed'];
 				$result['affected'][]        = (int) $r->page_id;
@@ -2214,13 +2213,13 @@ class Opti_Behavior_Heatmap_Storage {
 		}
 
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema capability probe; cached per request.
-		$count = (int) $wpdb->get_var(
+		$count = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s",
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				$table,
 				'agg_synced_at'
 			)
@@ -3097,8 +3096,8 @@ class Opti_Behavior_Heatmap_Storage {
 
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema capability probe; cached per request.
-		$exists = (bool) $wpdb->get_var(
-			$wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'optibehavior_heatmap_daily' )
+		$exists = (bool) Opti_Behavior_DB::db()->get_var(
+			$wpdb->prepare( 'SHOW TABLES LIKE %s', Opti_Behavior_DB::table( 'heatmap_daily' ) )
 		);
 
 		return $exists;
@@ -3118,11 +3117,11 @@ class Opti_Behavior_Heatmap_Storage {
 
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema capability probe; cached per request.
-		$count = (int) $wpdb->get_var(
+		$count = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				'SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s',
-				DB_NAME,
-				$wpdb->prefix . 'optibehavior_heatmap_pages',
+				Opti_Behavior_DB::name(),
+				Opti_Behavior_DB::table( 'heatmap_pages' ),
 				'daily_synced_at'
 			)
 		);
@@ -3203,10 +3202,10 @@ class Opti_Behavior_Heatmap_Storage {
 			}
 		}
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_daily';
+		$table = Opti_Behavior_DB::table( 'heatmap_daily' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Identifiers hard-coded/whitelisted above; values prepared. O(1) beacon upsert by design.
-		$result = $wpdb->query(
+		$result = Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"INSERT INTO {$table} (page_id, day, {$point_col}, {$sess_col}, file_count, last_event_ts)
 				VALUES (%d, %s, %d, %d, %d, %s)
@@ -3229,7 +3228,7 @@ class Opti_Behavior_Heatmap_Storage {
 			if ( ! $upsert_fail_logged && defined( 'WP_DEBUG' ) && WP_DEBUG ) {
 				$upsert_fail_logged = true;
 				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Debug logging only when WP_DEBUG is on, once per request.
-				error_log( '[Opti-Behavior Heatmap] Daily-index upsert failed (page ' . $page_id . ', day ' . $day . '): ' . $wpdb->last_error . ' — cron indexer will re-derive.' );
+				error_log( '[Opti-Behavior Heatmap] Daily-index upsert failed (page ' . $page_id . ', day ' . $day . '): ' . Opti_Behavior_DB::db()->last_error . ' — cron indexer will re-derive.' );
 			}
 		}
 	}
@@ -4143,9 +4142,9 @@ class Opti_Behavior_Heatmap_Storage {
 
 		$placeholders = implode( ',', array_fill( 0, count( $url_hashes ), '%s' ) );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier from $wpdb->prefix.
-		$ids = $wpdb->get_col(
+		$ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
-				"SELECT DISTINCT page_id FROM {$wpdb->prefix}optibehavior_heatmap_pages WHERE url_hash IN ({$placeholders})",
+				"SELECT DISTINCT page_id FROM " . Opti_Behavior_DB::table( 'heatmap_pages' ) . " WHERE url_hash IN ({$placeholders})",
 				$url_hashes
 			)
 		);
@@ -4171,13 +4170,13 @@ class Opti_Behavior_Heatmap_Storage {
 		}
 
 		// First try the heatmap_pages mapping table
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 
 		if ( $table_exists ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$url_hash = $wpdb->get_var(
+			$url_hash = Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT url_hash FROM {$table_name} WHERE page_id = %d",
 					$page_id
@@ -4192,9 +4191,9 @@ class Opti_Behavior_Heatmap_Storage {
 
 		// Fallback: get URL from pages table and calculate hash
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$url = $wpdb->get_var(
+		$url = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT url FROM {$wpdb->prefix}optibehavior_pages WHERE id = %d",
+				"SELECT url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d",
 				$page_id
 			)
 		);
@@ -4232,13 +4231,13 @@ class Opti_Behavior_Heatmap_Storage {
 		$hashes = array();
 
 		// 1. ALL mapping rows for this page (not just the first one).
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 
 		if ( $table_exists ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$rows = $wpdb->get_col(
+			$rows = Opti_Behavior_DB::db()->get_col(
 				$wpdb->prepare(
 					"SELECT url_hash FROM {$table_name} WHERE page_id = %d ORDER BY id ASC",
 					$page_id
@@ -4255,9 +4254,9 @@ class Opti_Behavior_Heatmap_Storage {
 		// (raw, trailing-slash-stripped, trailing-slash-appended) - covers
 		// legacy data written before the mapping table existed.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$url = $wpdb->get_var(
+		$url = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT url FROM {$wpdb->prefix}optibehavior_pages WHERE id = %d",
+				"SELECT url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d",
 				$page_id
 			)
 		);

@@ -44,6 +44,7 @@ class Opti_Behavior_Heatmap_Autoloader {
 		'Opti_Behavior_Heatmap_DB_Lock'         => 'includes/class-opti-behavior-heatmap-db-lock.php',
 		'Opti_Behavior_DB_Size_Cap'             => 'includes/class-opti-behavior-db-size-cap.php',
 		'Opti_Behavior_DB_Schema_Migration'     => 'includes/class-opti-behavior-db-schema-migration.php',
+		'Opti_Behavior_DB_Space_Reclaim'        => 'includes/class-opti-behavior-db-space-reclaim.php',
 		'Opti_Behavior_Heatmap_Page_Type_Prune' => 'includes/class-opti-behavior-heatmap-page-type-prune.php',
 		'Opti_Behavior_Heatmap_Session'         => 'includes/class-opti-behavior-heatmap-session.php',
 		'Opti_Behavior_Heatmap_Analytics'       => 'includes/class-opti-behavior-heatmap-analytics.php',
@@ -109,6 +110,19 @@ class Opti_Behavior_Heatmap_Autoloader {
 		'Opti_Behavior_Smart_Insights_Signal_Traffic_Spike_Observation' => 'includes/class-opti-behavior-smart-insights-signal-traffic-spike-observation.php',
 		'Opti_Behavior_Smart_Insights_Signal_Basic_Mobile_Bounce_Warning' => 'includes/class-opti-behavior-smart-insights-signal-basic-mobile-bounce-warning.php',
 		'Opti_Behavior_Smart_Insights_Page'     => 'admin/class-opti-behavior-smart-insights-page.php',
+		// Background jobs (shared time / memory / lock budget).
+		'Opti_Behavior_Background_Budget'       => 'includes/class-opti-behavior-background-budget.php',
+		// Storage location (where the plugin writes its files).
+		'Opti_Behavior_Storage_Location'        => 'includes/class-opti-behavior-storage-location.php',
+		'Opti_Behavior_Storage_Migration'       => 'includes/class-opti-behavior-storage-migration.php',
+		'Opti_Behavior_Storage_CLI'             => 'includes/class-opti-behavior-storage-cli.php',
+		// Database router (WordPress database or a separate one).
+		'Opti_Behavior_DB'                      => 'includes/class-opti-behavior-db.php',
+		'Opti_Behavior_DB_Connection'           => 'includes/class-opti-behavior-db-connection.php',
+		'Opti_Behavior_DB_Dead_End'             => 'includes/class-opti-behavior-db-dead-end.php',
+		'Opti_Behavior_DB_Buffer'               => 'includes/class-opti-behavior-db-buffer.php',
+		'Opti_Behavior_DB_Table_Migration'      => 'includes/class-opti-behavior-db-table-migration.php',
+		'Opti_Behavior_DB_CLI'                  => 'includes/class-opti-behavior-db-cli.php',
 		// A/B Testing classes and traits.
 		'Opti_Behavior_AB_Tests_Ajax'           => 'includes/trait-opti-behavior-ab-tests-ajax.php',
 		'Opti_Behavior_AB_Test_Database'        => 'includes/class-opti-behavior-ab-test-database.php',
@@ -158,6 +172,9 @@ class Opti_Behavior_Heatmap_Autoloader {
 			&& strpos( $class_name, 'Opti_Behavior_Dimension_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_DB_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Trial_' ) !== 0
+			&& strpos( $class_name, 'Opti_Behavior_Storage_' ) !== 0
+			&& strpos( $class_name, 'Opti_Behavior_Background_' ) !== 0
+			&& 'Opti_Behavior_DB' !== $class_name
 		) {
 			return;
 		}

@@ -155,6 +155,25 @@ class Opti_Behavior_Trial_Upsell_Banner {
 	public static function texts( $level ) {
 		$sessions = class_exists( 'Opti_Behavior_Trial_Invite' ) ? Opti_Behavior_Trial_Invite::free_sessions() : null;
 
+		// OPT-3269: the API says the free Pro plan is switched off - the banner
+		// drops both the figure and the "stays free" promise. The 6-month trial
+		// is not the free plan and stays.
+		$offered = ! class_exists( 'Opti_Behavior_Pro_Free_Offer' ) || Opti_Behavior_Pro_Free_Offer::is_active();
+
+		if ( ! $offered ) {
+			if ( 'trial_ended' === $level ) {
+				return array(
+					'headline' => __( 'Your Pro trial is over: the Pro modules stopped measuring.', 'opti-behavior' ),
+					'line'     => __( 'The free Pro plan is not available at the moment. Paid plans are unlimited.', 'opti-behavior' ),
+				);
+			}
+
+			return array(
+				'headline' => __( 'Half of what happens on your pages is measured by Opti-Behavior Pro.', 'opti-behavior' ),
+				'line'     => __( 'Session recordings, JavaScript errors, form drop-offs and user journeys: 6 months free, no credit card.', 'opti-behavior' ),
+			);
+		}
+
 		if ( 'trial_ended' === $level ) {
 			$headline = __( 'Your Pro trial is over: the Pro modules stopped measuring.', 'opti-behavior' );
 			$line     = ( null === $sessions )

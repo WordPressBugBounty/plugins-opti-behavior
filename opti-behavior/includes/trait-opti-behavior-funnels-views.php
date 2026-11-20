@@ -36,7 +36,7 @@ trait Opti_Behavior_Funnels_Views_Trait {
 			return;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; one read on the list screen.
-		$rows   = $wpdb->get_results( "SELECT id, name, steps FROM {$table_funnels} WHERE status = 'active' ORDER BY id ASC LIMIT 500", ARRAY_A );
+		$rows   = Opti_Behavior_DB::db_for( $table_funnels )->get_results( "SELECT id, name, steps FROM {$table_funnels} WHERE status = 'active' ORDER BY id ASC LIMIT 500", ARRAY_A );
 		$groups = Opti_Behavior_Smart_Insights_Funnel_Aggregator::same_step_groups( is_array( $rows ) ? $rows : array() );
 		if ( empty( $groups ) ) {
 			return;
@@ -89,21 +89,21 @@ trait Opti_Behavior_Funnels_Views_Trait {
 		}
 
 		global $wpdb;
-		$table_sessions = $wpdb->prefix . 'opti_behavior_sessions';
+		$table_sessions = Opti_Behavior_DB::table( 'opti_behavior_sessions' );
 
 		// Check if tables exist
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Checking table existence.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_sessions ) ) === $table_sessions;
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_sessions ) ) === $table_sessions;
 
 		// Check if any funnels exist.
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Checking table existence.
-		$funnel_table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_funnels ) ) === $table_funnels;
+		$funnel_table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_funnels ) ) === $table_funnels;
 		$funnel_count = 0;
 
 		if ( $funnel_table_exists ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$funnel_count = $wpdb->get_var( "SELECT COUNT(*) FROM {$table_funnels} WHERE status = 'active'" );
+			$funnel_count = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM {$table_funnels} WHERE status = 'active'" );
 		}
 		$tooltips     = opti_behavior_get_funnels_tooltips();
 		$exclude_spam = method_exists( $this, 'resolve_spam_exclusion_from_request' )
@@ -442,12 +442,12 @@ trait Opti_Behavior_Funnels_Views_Trait {
 	 */
 	private function render_funnel_detail( $funnel_id ) {
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		$index_url     = admin_url( 'admin.php?page=opti-behavior-funnels' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix.
-		$funnel = $wpdb->get_row(
+		$funnel = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT id, name, description, steps, status FROM {$table_funnels} WHERE id = %d",
 				$funnel_id

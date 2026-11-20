@@ -42,6 +42,30 @@
     var OB_SENSITIVE_PARAMS_DEFAULT = [ 'email', 'e-mail', 'e_mail', 'mail', 'user_email', 'username', 'user', 'login', 'log', 'pwd', 'pass', 'password', 'access_code', 'code', 'token', 'access_token', 'refresh_token', 'id_token', 'auth', 'authorization', 'key', 'api_key', 'apikey', 'license', 'license_key', 'licence', 'secret', 'session', 'sessionid', 'sid', 'nonce', '_wpnonce', 'hash', 'signature', 'sig', 'otp', 'phone', 'tel', 'site_url', 'siteurl', 'home_url', 'website', 'domain' ];
     var OB_EMAIL_RE = /[^@\s]+@[^@\s]+\.[a-z]{2,}/i;
 
+    // OPT-3561: advertising click ids keep their NAME (the Traffic screens read
+    // it to name the ad network) and lose their VALUE: fbclid=ABC → fbclid=1.
+    // Twin of PHP opti_behavior_click_id_params(); same block in the 3 Pro
+    // trackers. List from the server (`url_privacy.click_ids`).
+    var OB_CLICK_IDS_DEFAULT = [ 'fbclid', 'gclid', 'msclkid', 'ttclid', 'twclid', 'yclid', 'gbraid', 'wbraid', 'dclid', 'li_fat_id', 'igshid' ];
+    var OB_CLICK_ID_VALUE_DEFAULT = '1';
+
+    function obClickIdParams() {
+        var cfg = window.optiBehaviorHeatmapConfig;
+        var list = cfg && cfg.url_privacy && cfg.url_privacy.click_ids;
+        var names = Array.isArray( list ) && list.length ? list : OB_CLICK_IDS_DEFAULT;
+        var set = {};
+        for ( var i = 0; i < names.length; i++ ) {
+            set[ String( names[ i ] ).toLowerCase() ] = true;
+        }
+        return set;
+    }
+
+    function obClickIdValue() {
+        var cfg = window.optiBehaviorHeatmapConfig;
+        var value = cfg && cfg.url_privacy && cfg.url_privacy.click_id_value;
+        return ( typeof value === 'string' && value !== '' ) ? value : OB_CLICK_ID_VALUE_DEFAULT;
+    }
+
     function obSensitiveParams() {
         var cfg = window.optiBehaviorHeatmapConfig;
         var list = cfg && cfg.url_privacy && cfg.url_privacy.params;
@@ -106,6 +130,8 @@
 
     function obStripPairs( query, set ) {
         var kept = [];
+        var clickIds = obClickIdParams();
+        var clickValue = obClickIdValue();
         var pairs = query.split( '&' );
         for ( var i = 0; i < pairs.length; i++ ) {
             var pair = pairs[ i ];
@@ -117,6 +143,10 @@
             var value = eq === -1 ? '' : pair.slice( eq + 1 );
             var base = obDecode( name ).trim().toLowerCase().replace( /\[.*$/, '' );
             if ( set[ base ] || obNameIsSecret( name ) || OB_EMAIL_RE.test( obDecode( value ) ) ) {
+                continue;
+            }
+            if ( clickIds[ base ] ) {
+                kept.push( name + '=' + clickValue );
                 continue;
             }
             kept.push( pair );

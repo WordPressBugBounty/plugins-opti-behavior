@@ -317,17 +317,24 @@ class Opti_Behavior_Smart_Insights_Page {
 						$top_pages_html = '';
 						if ( ! $has_pro && class_exists( 'Opti_Behavior_Smart_Insights_Page_Preview' ) ) {
 							try {
-								$preview        = Opti_Behavior_Smart_Insights_Page_Preview::get_preview( $view_args );
-								$top_pages_html = self::render_top_pages(
-									isset( $preview['pages'] ) ? $preview['pages'] : array(),
-									array(
-										'from'         => isset( $preview['range']['from'] ) ? $preview['range']['from'] : '',
-										'to'           => isset( $preview['range']['to'] ) ? $preview['range']['to'] : '',
-										'period'       => $period,
-										'exclude_spam' => $exclude_spam,
-										'locked'       => true,
-									)
-								);
+								$preview = Opti_Behavior_Smart_Insights_Page_Preview::get_preview( $view_args );
+								if ( ! empty( $preview['pending'] ) ) {
+									// OPT-3550: on a huge table the count does not fit in the
+									// screen's budget. An empty slot reads as "no data": say
+									// that a background pass is counting it.
+									$top_pages_html = self::render_pending_note();
+								} else {
+									$top_pages_html = self::render_top_pages(
+										isset( $preview['pages'] ) ? $preview['pages'] : array(),
+										array(
+											'from'         => isset( $preview['range']['from'] ) ? $preview['range']['from'] : '',
+											'to'           => isset( $preview['range']['to'] ) ? $preview['range']['to'] : '',
+											'period'       => $period,
+											'exclude_spam' => $exclude_spam,
+											'locked'       => true,
+										)
+									);
+								}
 							} catch ( Throwable $e ) {
 								$top_pages_html = '';
 							}
@@ -392,6 +399,28 @@ class Opti_Behavior_Smart_Insights_Page {
 			</section>
 		</div>
 		<?php
+	}
+
+	/**
+	 * Sentence shown when the page figures could not be counted at render
+	 * (OPT-3550: on a multi-million-row table the list query is cut by its SQL
+	 * budget; a background pass finishes the count out of the screen).
+	 *
+	 * @since 1.11.1
+	 * @return string Plain text.
+	 */
+	public static function pending_text() {
+		return __( 'Your pages are still being counted for this period — this site has a lot of data. Come back in a few minutes, or pick a shorter period.', 'opti-behavior' );
+	}
+
+	/**
+	 * That sentence as the one-line block of a list slot.
+	 *
+	 * @since 1.11.1
+	 * @return string HTML (escaped).
+	 */
+	public static function render_pending_note() {
+		return '<p class="ob-si-top-pages__pending">' . esc_html( self::pending_text() ) . '</p>';
 	}
 
 	/**
@@ -639,10 +668,12 @@ class Opti_Behavior_Smart_Insights_Page {
 	 */
 	private function render_xray_locked( $args = array(), $period_label = '', $page_id = 0 ) {
 		$preview = array();
+		$pending = false;
 		if ( class_exists( 'Opti_Behavior_Smart_Insights_Page_Preview' ) ) {
 			try {
 				$data    = Opti_Behavior_Smart_Insights_Page_Preview::get_preview( $args );
 				$preview = isset( $data['pages'] ) && is_array( $data['pages'] ) ? $data['pages'] : array();
+				$pending = ! empty( $data['pending'] );
 			} catch ( Throwable $e ) {
 				$preview = array();
 			}
@@ -834,8 +865,13 @@ class Opti_Behavior_Smart_Insights_Page {
 					</ol>
 				</div>
 				<?php if ( class_exists( 'Opti_Behavior_Smart_Insights_Page_Preview' ) ) : ?>
-					<?php /* translators: %d: number of visits. */ ?>
-					<p class="ob-si-xray-preview__note"><?php echo esc_html( sprintf( __( 'Your own pages appear here once a page has %d visits.', 'opti-behavior' ), Opti_Behavior_Smart_Insights_Page_Preview::MIN_VISITS ) ); ?></p>
+					<?php if ( $pending ) : ?>
+						<?php // OPT-3550: no preview because the count did not fit in the screen's budget — that must never read as "no page". ?>
+						<p class="ob-si-xray-preview__note"><?php echo esc_html( self::pending_text() ); ?></p>
+					<?php else : ?>
+						<?php /* translators: %d: number of visits. */ ?>
+						<p class="ob-si-xray-preview__note"><?php echo esc_html( sprintf( __( 'Your own pages appear here once a page has %d visits.', 'opti-behavior' ), Opti_Behavior_Smart_Insights_Page_Preview::MIN_VISITS ) ); ?></p>
+					<?php endif; ?>
 				<?php endif; ?>
 			</figure>
 			<?php endif; ?>

@@ -58,9 +58,9 @@ class Opti_Behavior_Smart_Insights_Heatmap_Aggregator {
 		$limit      = max( 1, min( 500, absint( $args['limit'] ) ) );
 		$min_clicks = max( 0, absint( $args['min_clicks'] ) );
 
-		$events_table = $wpdb->prefix . 'optibehavior_events';
-		$pages_table  = $wpdb->prefix . 'optibehavior_pages';
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$events_table = Opti_Behavior_DB::table( 'events' );
+		$pages_table  = Opti_Behavior_DB::table( 'pages' );
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		if ( ! $this->table_exists( $events_table ) ) {
 			return array();
 		}
@@ -103,7 +103,7 @@ class Opti_Behavior_Smart_Insights_Heatmap_Aggregator {
 			ORDER BY click_count DESC
 			LIMIT %d";
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
 		if ( ! $rows ) {
 			return array();
 		}
@@ -164,7 +164,7 @@ class Opti_Behavior_Smart_Insights_Heatmap_Aggregator {
 
 		foreach ( array( 'element_tag', 'element_id', 'element_class' ) as $column ) {
 			global $wpdb;
-			$table = $wpdb->prefix . 'optibehavior_events';
+			$table = Opti_Behavior_DB::table( 'events' );
 			if ( ! $this->column_exists( $table, $column ) ) {
 				continue;
 			}
@@ -258,7 +258,7 @@ class Opti_Behavior_Smart_Insights_Heatmap_Aggregator {
 		if ( isset( $this->table_exists[ $table ] ) ) {
 			return $this->table_exists[ $table ];
 		}
-		$this->table_exists[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+		$this->table_exists[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 		return $this->table_exists[ $table ];
 	}
 
@@ -269,7 +269,7 @@ class Opti_Behavior_Smart_Insights_Heatmap_Aggregator {
 		if ( isset( $this->column_exists[ $key ] ) ) {
 			return $this->column_exists[ $key ];
 		}
-		$this->column_exists[ $key ] = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", DB_NAME, $table, $column ) );
+		$this->column_exists[ $key ] = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", Opti_Behavior_DB::name(), $table, $column ) );
 		return $this->column_exists[ $key ];
 	}
 

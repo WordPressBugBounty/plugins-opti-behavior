@@ -509,8 +509,22 @@ trait Opti_Behavior_Assets_Trait {
                     'smartCleanupNonce'  => wp_create_nonce( 'opti_behavior_smart_cleanup' ),
                     'dangerSizesNonce'   => wp_create_nonce( 'opti_behavior_danger_sizes' ),
                     'storageStatsNonce'  => wp_create_nonce( 'opti_behavior_storage_stats' ),
+                    // OPT-3795: the two storage blocks act without reloading.
+                    'storagePanelNonce'  => wp_create_nonce( 'opti_behavior_storage_panel' ),
+                    // OPT-3721: the "Reclaim disk space" card of the Storage screen.
+                    'reclaimNonce'       => wp_create_nonce( 'opti_behavior_db_optimization' ),
                     'dashboardNonce'     => wp_create_nonce( 'opti_behavior_dashboard_nonce' ),
                     'strings'            => array(
+                        // OPT-3795: the storage blocks, answered in place.
+                        'storagePanelBusy'   => __( 'Working…', 'opti-behavior' ),
+                        'storagePanelFailed' => __( 'The request did not go through. Nothing was changed: please try again.', 'opti-behavior' ),
+                        // OPT-3721: the "Reclaim disk space" card.
+                        'reclaimWorking'     => __( 'Starting…', 'opti-behavior' ),
+                        'reclaimQueued'      => __( 'Rebuild queued. It runs in the background; this card follows it.', 'opti-behavior' ),
+                        'reclaimRunning'     => __( 'Rebuilding %s… the site keeps reading and writing.', 'opti-behavior' ),
+                        'reclaimStopped'     => __( 'Stopped. The table being rebuilt right now finishes on its own.', 'opti-behavior' ),
+                        'reclaimFailed'      => __( 'The request did not go through. Nothing was started: please try again.', 'opti-behavior' ),
+                        'reclaimNothing'     => __( 'Nothing to reclaim right now.', 'opti-behavior' ),
                         'sizeDbLabel'       => __( 'DB', 'opti-behavior' ),
                         'sizeFilesLabel'    => __( 'Files', 'opti-behavior' ),
                         'sizeTotalLabel'    => __( 'Total storage:', 'opti-behavior' ),

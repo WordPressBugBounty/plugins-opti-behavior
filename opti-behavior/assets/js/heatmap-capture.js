@@ -18,7 +18,6 @@
 	const width = parseInt(urlParams.get('opti_width')) || document.body.scrollWidth;
 	const height = parseInt(urlParams.get('opti_height')) || document.body.scrollHeight;
 	const scale = parseInt(urlParams.get('opti_scale')) || 2;
-	const assetsUrl = urlParams.get('opti_assets_url') || '';
 	const captureId = urlParams.get('opti_capture_id');
 
 	// Get heatmap data from localStorage (shared across same origin)
@@ -74,14 +73,12 @@
 
 	async function startCapture() {
 		try {
-			if (window.OptiBehaviorDebug) window.OptiBehaviorDebug.debug('[Opti-Capture] Loading html2canvas...', 'heatmap-capture');
-
-			// Load html2canvas if not already loaded
+			// html2canvas is a declared dependency of this script (registered by
+			// PHP from the plugin's own URL). Nothing is ever loaded from a URL
+			// taken from the request.
 			if (typeof html2canvas !== 'function') {
-				await loadScript(assetsUrl + 'js/html2canvas.min.js');
+				throw new Error('html2canvas not available');
 			}
-
-			if (window.OptiBehaviorDebug) window.OptiBehaviorDebug.debug('[Opti-Capture] html2canvas loaded', 'heatmap-capture');
 
 			// Add heatmap overlay if we have it
 			if (heatmapDataUrl) {
@@ -150,6 +147,7 @@
 						url.searchParams.delete('opti_scale');
 						url.searchParams.delete('opti_assets_url');
 						url.searchParams.delete('opti_capture_id');
+						url.searchParams.delete('opti_capture_nonce');
 						link.href = url.toString();
 					});
 				}
@@ -158,12 +156,12 @@
 			const dataUrl = canvas.toDataURL('image/png');
 			if (window.OptiBehaviorDebug) window.OptiBehaviorDebug.debug('[Opti-Capture] Capture complete, sending result to opener...', 'heatmap-capture');
 
-			// Send result back to opener
+			// Send result back to opener, same origin only (never '*')
 			if (window.opener) {
 				window.opener.postMessage({
 					type: 'heatmapCaptureResult',
 					dataUrl: dataUrl
-				}, '*');
+				}, window.location.origin);
 			}
 
 			// Close this window after a short delay
@@ -174,13 +172,13 @@
 		} catch (error) {
 			if (window.OptiBehaviorDebug) window.OptiBehaviorDebug.error('[Opti-Capture] Capture failed: ' + error, 'heatmap-capture');
 
-			// Send error back to opener
+			// Send error back to opener, same origin only (never '*')
 			if (window.opener) {
 				window.opener.postMessage({
 					type: 'heatmapCaptureResult',
 					dataUrl: null,
 					error: error.message
-				}, '*');
+				}, window.location.origin);
 			}
 
 			// Close this window
@@ -188,16 +186,6 @@
 				window.close();
 			}, 500);
 		}
-	}
-
-	function loadScript(src) {
-		return new Promise((resolve, reject) => {
-			const script = document.createElement('script');
-			script.src = src;
-			script.onload = resolve;
-			script.onerror = reject;
-			document.head.appendChild(script);
-		});
 	}
 
 })();

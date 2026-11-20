@@ -960,10 +960,10 @@ class Opti_Behavior_Smart_Insights_Impact_Calculator {
 		$steps = array();
 		if ( $funnel_id > 0 ) {
 			global $wpdb;
-			$table  = $wpdb->prefix . 'opti_behavior_funnels';
+			$table  = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 			$errors = $wpdb->suppress_errors( true );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; one-row read of a plugin table, memoized per request.
-			$raw = $wpdb->get_var( $wpdb->prepare( "SELECT steps FROM {$table} WHERE id = %d", $funnel_id ) );
+			$raw = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT steps FROM {$table} WHERE id = %d", $funnel_id ) );
 			$wpdb->suppress_errors( $errors );
 			$decoded = is_string( $raw ) ? json_decode( $raw, true ) : null;
 			$steps   = is_array( $decoded ) ? array_values( $decoded ) : array();

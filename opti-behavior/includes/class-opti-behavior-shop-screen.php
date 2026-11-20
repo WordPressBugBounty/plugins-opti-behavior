@@ -185,7 +185,7 @@ class Opti_Behavior_Shop_Screen {
 			? $wpdb->prepare( 'CASE WHEN day < %s THEN 1 ELSE 0 END', $guard_since )
 			: '0';
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Plugin's own table, read once per screen.
-		$rows = $wpdb->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; values go through prepare().
+		$rows = Opti_Behavior_DB::db_for( $table )->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; values go through prepare().
 			$wpdb->prepare(
 				"SELECT product_id, event_type, {$unverified} AS unverified, SUM(count) AS count, SUM(qty) AS qty, SUM(amount) AS amount
 				FROM {$table} WHERE day BETWEEN %s AND %s AND event_type IN ('product_view', 'add_to_cart', 'add_to_cart_refused', 'order_paid', 'order_free')
@@ -449,14 +449,21 @@ class Opti_Behavior_Shop_Screen {
 	 * @return string
 	 */
 	public static function privacy_mode() {
-		$options = array();
+		$mode = '';
 		if ( class_exists( 'Opti_Behavior_Heatmap_Core' ) && method_exists( 'Opti_Behavior_Heatmap_Core', 'get_instance' ) ) {
 			$core = Opti_Behavior_Heatmap_Core::get_instance();
 			if ( $core && method_exists( $core, 'get_options' ) ) {
-				$options = (array) $core->get_options();
+				// get_options() returns an Opti_Behavior_Heatmap_Options object (ArrayAccess):
+				// casting it with (array) only exposes mangled private keys, so read it as an array.
+				$options = $core->get_options();
+				if ( is_array( $options ) || $options instanceof ArrayAccess ) {
+					$mode = isset( $options['privacy_mode'] ) ? $options['privacy_mode'] : '';
+				} elseif ( is_object( $options ) ) {
+					$mode = isset( $options->privacy_mode ) ? $options->privacy_mode : '';
+				}
 			}
 		}
-		return isset( $options['privacy_mode'] ) && 'full' === $options['privacy_mode'] ? 'full' : 'anonymous';
+		return 'full' === $mode ? 'full' : 'anonymous';
 	}
 
 	/**

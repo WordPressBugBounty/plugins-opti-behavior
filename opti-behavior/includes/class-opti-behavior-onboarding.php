@@ -142,7 +142,7 @@ class Opti_Behavior_Onboarding {
 		// so the popup won't show for them. Only truly fresh installs see it.
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$has_sessions = $wpdb->get_var( "SELECT EXISTS( SELECT 1 FROM `" . $wpdb->prefix . "optibehavior_sessions` LIMIT 1 )" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$has_sessions = Opti_Behavior_DB::db()->get_var( "SELECT EXISTS( SELECT 1 FROM `" . Opti_Behavior_DB::table( 'sessions' ) . "` LIMIT 1 )" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 
 		return ! (bool) $has_sessions;
 	}

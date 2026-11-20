@@ -130,8 +130,22 @@ class Opti_Behavior_Heatmap_Data_Protection {
 			'optibehavior_ab_decision_log',
 		);
 
+		// OPT-3722: a table this install deferred on purpose (only Pro writes
+		// it, or its feature never ran) is not a missing table. Without this,
+		// the integrity check would "repair" it back into existence.
+		$deferred = array();
+		if ( Opti_Behavior_Heatmap_Database::feature_tables_deferred() ) {
+			$deferred = Opti_Behavior_Heatmap_Database::get_deferred_feature_table_suffixes();
+		}
+		if ( '' !== (string) get_option( Opti_Behavior_Heatmap_Database::SHARED_TABLES_DEFERRED_OPTION, '' ) ) {
+			$deferred = array_merge( $deferred, Opti_Behavior_Heatmap_Database::get_deferred_table_suffixes() );
+		}
+
 		$missing_tables = array();
 		foreach ( $required_tables as $table ) {
+			if ( in_array( $table, $deferred, true ) ) {
+				continue;
+			}
 			$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $table ) );
 			if ( ! $exists ) {
 				$missing_tables[] = $table;
@@ -167,7 +181,7 @@ class Opti_Behavior_Heatmap_Data_Protection {
 		if ( 'cli' !== PHP_SAPI
 			&& $database
 			&& method_exists( $database, 'is_large_table' )
-			&& $database->is_large_table( $wpdb->prefix . 'optibehavior_events' )
+			&& $database->is_large_table( Opti_Behavior_DB::table( 'events' ) )
 		) {
 			if ( ! wp_next_scheduled( self::DEEP_CHECK_CRON_HOOK ) ) {
 				wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::DEEP_CHECK_CRON_HOOK );
@@ -208,13 +222,13 @@ class Opti_Behavior_Heatmap_Data_Protection {
 
 		// 3. Check data accessibility (can we query the data?)
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from $wpdb->prefix, no user input
-		$event_count = $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_events" );
+		$event_count = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'events' ) );
 		if ( $event_count > 0 ) {
 			// We have events, check if they're accessible via the heatmap query
-			$accessible_count = $wpdb->get_var( "
+			$accessible_count = Opti_Behavior_DB::db()->get_var( "
 				SELECT COUNT(DISTINCT p.id)
-				FROM {$wpdb->prefix}optibehavior_pages p
-				INNER JOIN {$wpdb->prefix}optibehavior_events e ON p.id = e.page_id2
+				FROM " . Opti_Behavior_DB::table( 'pages' ) . " p
+				INNER JOIN " . Opti_Behavior_DB::table( 'events' ) . " e ON p.id = e.page_id2
 				WHERE e.event IN (16, 17, 32, 33, 48, 49)
 			" );
 
@@ -228,10 +242,10 @@ class Opti_Behavior_Heatmap_Data_Protection {
 		}
 
 		// 4. Check for orphaned events
-		$orphaned = $wpdb->get_var( "
+		$orphaned = Opti_Behavior_DB::db()->get_var( "
 			SELECT COUNT(*) 
-			FROM {$wpdb->prefix}optibehavior_events e
-			LEFT JOIN {$wpdb->prefix}optibehavior_pages p ON e.page_id2 = p.id
+			FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+			LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id
 			WHERE p.id IS NULL AND e.page_id2 != 0
 		" );
 
@@ -274,7 +288,7 @@ class Opti_Behavior_Heatmap_Data_Protection {
 		$options = $this->core->get_options();
 		
 		// Check if we have existing data to determine if this is a recovery scenario
-		$has_data = $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_events" ) > 0;
+		$has_data = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'events' ) ) > 0;
 		
 		if ( $has_data ) {
 			// Data exists but options are missing/corrupted - this is a recovery scenario
@@ -303,9 +317,9 @@ class Opti_Behavior_Heatmap_Data_Protection {
 		global $wpdb;
 		
 		// Ensure page_id2 matches page_id for all events
-		$wpdb->query( "
-			UPDATE {$wpdb->prefix}optibehavior_events e
-			INNER JOIN {$wpdb->prefix}optibehavior_pages p ON e.page_id = p.id
+		Opti_Behavior_DB::db()->query( "
+			UPDATE " . Opti_Behavior_DB::table( 'events' ) . " e
+			INNER JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id = p.id
 			SET e.page_id2 = e.page_id
 			WHERE e.page_id2 = 0 OR e.page_id2 != e.page_id
 		" );
@@ -324,25 +338,27 @@ class Opti_Behavior_Heatmap_Data_Protection {
 		global $wpdb;
 		
 		// Find events with page_id2 that don't exist in pages table
-		$orphaned_events = $wpdb->get_results( "
+		$orphaned_events = Opti_Behavior_DB::db()->get_results( "
 			SELECT DISTINCT e.page_id2, e.page_id
-			FROM {$wpdb->prefix}optibehavior_events e
-			LEFT JOIN {$wpdb->prefix}optibehavior_pages p ON e.page_id2 = p.id
+			FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+			LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id
 			WHERE p.id IS NULL AND e.page_id2 != 0
 			LIMIT 100
 		" );
 		
 		foreach ( $orphaned_events as $event ) {
 			// Try to find the page by page_id instead
-			$page = $wpdb->get_row( $wpdb->prepare(
-				"SELECT * FROM {$wpdb->prefix}optibehavior_pages WHERE id = %d",
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Table names come from Opti_Behavior_DB::table(), never from input; every value is bound by prepare().
+			$page = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
+				"SELECT * FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d",
 				$event->page_id
 			) );
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared
 			
 			if ( $page ) {
 				// Update events to use the correct page_id
-				$wpdb->update(
-					"{$wpdb->prefix}optibehavior_events",
+				Opti_Behavior_DB::db()->update(
+					Opti_Behavior_DB::table( 'events' ),
 					array( 'page_id2' => $event->page_id ),
 					array( 'page_id2' => $event->page_id2 ),
 					array( '%d' ),

@@ -109,10 +109,11 @@ class Opti_Behavior_AI_Bot_Daily {
 	 * @return void
 	 */
 	public static function create_table( $charset_collate = '' ) {
-		global $wpdb;
-
 		if ( '' === $charset_collate ) {
-			$charset_collate = $wpdb->get_charset_collate();
+			// Deferred creation (OPT-3722) happens at the first write, which may
+			// well be while the tables live in a separate database: the clause
+			// must describe THAT connection, not the WordPress one (OPT-3748).
+			$charset_collate = Opti_Behavior_DB::charset_collate();
 		}
 		if ( ! function_exists( 'dbDelta' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -120,7 +121,7 @@ class Opti_Behavior_AI_Bot_Daily {
 
 		$engine = class_exists( 'Opti_Behavior_Heatmap_Database' ) ? Opti_Behavior_Heatmap_Database::engine_clause() : 'ENGINE=InnoDB';
 
-		dbDelta(
+		Opti_Behavior_DB::create_table(
 			'CREATE TABLE ' . self::table() . " (
 			id          bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			day         date                NOT NULL,
@@ -150,8 +151,62 @@ class Opti_Behavior_AI_Bot_Daily {
 		if ( ( wp_doing_ajax() || wp_doing_cron() ) && 'cli' !== PHP_SAPI ) {
 			return;
 		}
+		// Fresh install: the counters wait for the first AI crawler (OPT-3722).
+		if ( self::table_deferred() ) {
+			return;
+		}
 		self::create_table();
 		self::maybe_backfill();
+	}
+
+	/**
+	 * Whether this install still defers the AI bot counters (OPT-3722):
+	 * fresh-install marker and the table is not there yet.
+	 *
+	 * @since 1.11.2
+	 * @return bool
+	 */
+	public static function table_deferred() {
+		if ( self::table_ready() ) {
+			return false;
+		}
+		if ( ! class_exists( 'Opti_Behavior_Heatmap_Database' ) || ! Opti_Behavior_Heatmap_Database::feature_tables_deferred() ) {
+			return false;
+		}
+
+		return ! Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE );
+	}
+
+	/**
+	 * Create the deferred table just before the first counted pass.
+	 *
+	 * @since 1.11.2
+	 * @return bool False only when the table is still unusable.
+	 */
+	public static function ensure_table() {
+		$known = class_exists( 'Opti_Behavior_Heatmap_Database' );
+
+		// The schema option can outlive the table (partial restore, move to a
+		// separate database without this table): check, and rebuild rather than
+		// write into nothing. Cached per request (OPT-3722).
+		if ( self::table_ready() ) {
+			if ( ! $known || Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE ) ) {
+				return true;
+			}
+
+			self::create_table();
+
+			return Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE, true );
+		}
+		if ( ! $known || ! Opti_Behavior_Heatmap_Database::feature_tables_deferred() ) {
+			// Not a deferred install: the old behaviour (no table = no write).
+			return false;
+		}
+
+		self::create_table();
+		self::maybe_backfill();
+
+		return self::table_ready() && Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE, true );
 	}
 
 	/**
@@ -191,10 +246,15 @@ class Opti_Behavior_AI_Bot_Daily {
 
 		$bot_type = strtolower( trim( (string) $bot_type ) );
 		$url      = self::clip_url( $url );
-		if ( '' === $bot_type || '' === $url || ! self::table_ready() ) {
+		if ( '' === $bot_type || '' === $url ) {
 			return false;
 		}
+		// The AI check comes first: a non-AI bot must never create the table
+		// on a deferred install (OPT-3722).
 		if ( ! self::is_ai_bot( $bot_type ) ) {
+			return false;
+		}
+		if ( ! self::ensure_table() ) {
 			return false;
 		}
 
@@ -204,7 +264,7 @@ class Opti_Behavior_AI_Bot_Daily {
 		$table = self::table();
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Counter upsert on the plugin's own table.
-		$done = $wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; values go through prepare().
+		$done = Opti_Behavior_DB::db_for( $table )->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; values go through prepare().
 			$wpdb->prepare(
 				"INSERT INTO {$table} (day, bot_type, url_hash, visited_url, hits) VALUES (%s, %s, %s, %s, 1)
 				ON DUPLICATE KEY UPDATE hits = hits + 1",
@@ -253,9 +313,10 @@ class Opti_Behavior_AI_Bot_Daily {
 			return 0;
 		}
 
-		$log = $wpdb->prefix . 'optibehavior_bot_visits';
+		$log = Opti_Behavior_DB::table( 'bot_visits' );
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own tables; bot slugs bound via prepare().
-		$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $log ) );
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- prepare() feeds the router connection (Opti_Behavior_DB::db()), not $wpdb directly.
+		$exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $log ) );
 		if ( $exists !== $log ) {
 			update_option( self::BACKFILL_OPTION, self::DB_VERSION, false );
 			return 0;
@@ -263,18 +324,18 @@ class Opti_Behavior_AI_Bot_Daily {
 
 		$placeholders = implode( ', ', array_fill( 0, count( $bot_types ), '%s' ) );
 		$table        = self::table();
-		$written      = $wpdb->query(
+		$written      = Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"INSERT INTO {$table} (day, bot_type, url_hash, visited_url, hits)
 				SELECT DATE(visit_time), LOWER(bot_type), MD5(LEFT(visited_url, 255)), LEFT(visited_url, 255), COUNT(*)
 				FROM {$log}
-				WHERE visited_url <> '' AND LOWER(bot_type) IN ({$placeholders})
+								WHERE visited_url <> '' AND LOWER(bot_type) IN ({$placeholders})
 				GROUP BY DATE(visit_time), LOWER(bot_type), LEFT(visited_url, 255)
 				ON DUPLICATE KEY UPDATE hits = GREATEST(hits, VALUES(hits))",
 				$bot_types
 			)
 		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 
 		update_option( self::BACKFILL_OPTION, self::DB_VERSION, false );
 
@@ -333,7 +394,7 @@ class Opti_Behavior_AI_Bot_Daily {
 		$cutoff = wp_date( 'Y-m-d', time() - ( $days * DAY_IN_SECONDS ) );
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Plugin's own table; value bound via prepare().
-		$deleted = $wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name.
+		$deleted = Opti_Behavior_DB::db_for( $table )->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name.
 			$wpdb->prepare( "DELETE FROM {$table} WHERE day < %s LIMIT 20000", $cutoff )
 		);
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
@@ -357,7 +418,7 @@ class Opti_Behavior_AI_Bot_Daily {
 		}
 		$table = self::table();
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared -- Plugin's own table, no value.
-		$day = $wpdb->get_var( "SELECT MIN(day) FROM {$table}" ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name.
+		$day = Opti_Behavior_DB::db_for( $table )->get_var( "SELECT MIN(day) FROM {$table}" ); // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name.
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared
 
 		return $day ? (string) $day : '';
@@ -381,7 +442,8 @@ class Opti_Behavior_AI_Bot_Daily {
 		$table        = self::table();
 		$placeholders = implode( ', ', array_fill( 0, count( $bot_types ), '%s' ) );
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table; values bound via prepare().
-		$rows = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The placeholder list is built from a fixed set of plugin columns, then bound by prepare().
+		$rows = Opti_Behavior_DB::db_for( $table )->get_results(
 			$wpdb->prepare(
 				"SELECT bot_type, SUM(hits) AS cnt
 				FROM {$table}
@@ -391,6 +453,7 @@ class Opti_Behavior_AI_Bot_Daily {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		return (array) $rows;
@@ -415,7 +478,8 @@ class Opti_Behavior_AI_Bot_Daily {
 		$table        = self::table();
 		$placeholders = implode( ', ', array_fill( 0, count( $bot_types ), '%s' ) );
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table; values bound via prepare().
-		$rows = $wpdb->get_results(
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The placeholder list is built from a fixed set of plugin columns, then bound by prepare().
+		$rows = Opti_Behavior_DB::db_for( $table )->get_results(
 			$wpdb->prepare(
 				"SELECT visited_url, bot_type, SUM(hits) AS cnt
 				FROM {$table}
@@ -427,6 +491,7 @@ class Opti_Behavior_AI_Bot_Daily {
 			),
 			ARRAY_A
 		);
+		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		return (array) $rows;
@@ -454,7 +519,8 @@ class Opti_Behavior_AI_Bot_Daily {
 		$table        = self::table();
 		$placeholders = implode( ', ', array_fill( 0, count( $bot_types ), '%s' ) );
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table; values bound via prepare().
-		$rows = $wpdb->get_col(
+		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The placeholder list is built from a fixed set of plugin columns, then bound by prepare().
+		$rows = Opti_Behavior_DB::db_for( $table )->get_col(
 			$wpdb->prepare(
 				"SELECT DISTINCT visited_url
 				FROM {$table}
@@ -463,6 +529,7 @@ class Opti_Behavior_AI_Bot_Daily {
 				array_merge( array( self::day_of( $from ), self::day_of( $to ) ), $bot_types, array( max( 50, absint( $limit ) ) ) )
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		return array_map( 'strval', (array) $rows );

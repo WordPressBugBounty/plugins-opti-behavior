@@ -79,12 +79,14 @@ class Opti_Behavior_DB_Schema_Migration {
 	 * @return array Summary of this tick.
 	 */
 	public static function run_tick() {
-		global $wpdb;
+		// Plugin tables only: always the database where they live (OPT-3199).
+		$db = Opti_Behavior_DB::db();
 
 		$state    = self::get_state();
 		$deadline = time() + max( 5, (int) apply_filters( 'opti_behavior_db_schema_migration_time_budget', self::DEFAULT_TIME_BUDGET ) );
 		$summary  = array(
 			'indexes_dropped'  => 0,
+			'indexes_narrowed' => 0,
 			'converted'        => array(),
 			'optimized'        => array(),
 			'skipped_large'    => array(),
@@ -96,6 +98,28 @@ class Opti_Behavior_DB_Schema_Migration {
 		if ( class_exists( 'Opti_Behavior_Heatmap_Database' ) && method_exists( 'Opti_Behavior_Heatmap_Database', 'drop_redundant_indexes' ) ) {
 			$drop                       = Opti_Behavior_Heatmap_Database::drop_redundant_indexes( false );
 			$summary['indexes_dropped'] = (int) $drop['dropped'];
+			// OPT-3279: the drop loop stops on the background budget; what is
+			// left comes back on the continuation tick.
+			if ( ! empty( $drop['deferred'] ) ) {
+				++$summary['pending'];
+			}
+			if ( ! empty( $drop['errors'] ) ) {
+				$summary['notes'] = array_merge( $summary['notes'], (array) $drop['errors'] );
+			}
+		}
+
+		// 1b. OPT-3554: prefix indexes rebuilt narrower (url(191) → url(64)).
+		// Same rules as the drop above: one index per tick, online when the
+		// server can, nothing touched on a big table that would have to lock.
+		if ( class_exists( 'Opti_Behavior_Heatmap_Database' ) && method_exists( 'Opti_Behavior_Heatmap_Database', 'narrow_prefix_indexes' ) ) {
+			$narrow                      = Opti_Behavior_Heatmap_Database::narrow_prefix_indexes();
+			$summary['indexes_narrowed'] = (int) $narrow['narrowed'];
+			if ( ! empty( $narrow['deferred'] ) ) {
+				$summary['notes'][] = 'index rebuild needs an online ALTER: ' . implode( ', ', (array) $narrow['deferred'] );
+			}
+			if ( ! empty( $narrow['errors'] ) ) {
+				$summary['notes'] = array_merge( $summary['notes'], (array) $narrow['errors'] );
+			}
 		}
 
 		$tables = self::list_plugin_tables();
@@ -124,13 +148,13 @@ class Opti_Behavior_DB_Schema_Migration {
 					continue;
 				}
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $name is one of this plugin's own tables read back from INFORMATION_SCHEMA (list_plugin_tables, backtick-free); identifiers cannot be placeholders on WP < 6.2.
-				$ok = $wpdb->query( "ALTER TABLE `{$name}` ENGINE=InnoDB" );
+				$ok = $db->query( "ALTER TABLE `{$name}` ENGINE=InnoDB" );
 				if ( false === $ok ) {
 					$state['convert_failed'][ $name ] = array(
 						'at'    => time(),
-						'error' => (string) $wpdb->last_error,
+						'error' => (string) $db->last_error,
 					);
-					$summary['notes'][] = sprintf( '%s: %s', $name, (string) $wpdb->last_error );
+					$summary['notes'][] = sprintf( '%s: %s', $name, (string) $db->last_error );
 				} else {
 					$summary['converted'][] = $name;
 					unset( $state['convert_failed'][ $name ] );
@@ -168,7 +192,7 @@ class Opti_Behavior_DB_Schema_Migration {
 				continue;
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $name is one of this plugin's own tables read back from INFORMATION_SCHEMA (list_plugin_tables, backtick-free); identifiers cannot be placeholders on WP < 6.2.
-			$wpdb->query( "OPTIMIZE TABLE `{$name}`" );
+			$db->query( "OPTIMIZE TABLE `{$name}`" );
 			$summary['optimized'][]     = $name;
 			$state['optimized'][ $name ] = time();
 			$forced                      = array_values( array_diff( $forced, array( $name ) ) );
@@ -179,6 +203,14 @@ class Opti_Behavior_DB_Schema_Migration {
 		$state['optimize_pending'] = $forced;
 		if ( $forced ) {
 			$summary['pending'] += count( $forced );
+		}
+
+		// 4. Pack the cold JSON columns of the insights table (OPT-3279).
+		$pack                   = self::pack_insight_json( $state, $deadline );
+		$summary['json_packed'] = (int) $pack['rows'];
+		$summary['bytes_saved'] = (int) $pack['bytes'];
+		if ( ! empty( $pack['pending'] ) ) {
+			++$summary['pending'];
 		}
 
 		$state['last_run']     = current_time( 'mysql' );
@@ -192,6 +224,133 @@ class Opti_Behavior_DB_Schema_Migration {
 		}
 
 		return $summary;
+	}
+
+	/**
+	 * Compress the cold JSON columns of rows written before 1.11.0 (OPT-3279).
+	 *
+	 * One pass over `optibehavior_insights` by ascending id, PACK_BATCH rows at
+	 * a time, stopping on the background budget (time / memory / load) and
+	 * resuming from the stored cursor on the next tick. `updated_at` is kept
+	 * byte for byte (`updated_at = updated_at`): nothing the user sees moves,
+	 * only the stored bytes of columns that are never SQL-searched. A row is
+	 * rewritten only when the packed form is smaller, and only its packable
+	 * columns are touched, so the pass is idempotent and safe to interrupt.
+	 *
+	 * @since 1.11.0
+	 *
+	 * @param array $state    Migration state (by reference through the caller).
+	 * @param int   $deadline Unix timestamp this tick must not cross.
+	 * @return array { rows: int, bytes: int, pending: bool }
+	 */
+	private static function pack_insight_json( &$state, $deadline ) {
+		$out = array(
+			'rows'    => 0,
+			'bytes'   => 0,
+			'pending' => false,
+		);
+		if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Repository' )
+			|| ! method_exists( 'Opti_Behavior_Smart_Insights_Repository', 'get_packable_json_columns' ) ) {
+			return $out;
+		}
+
+		global $wpdb;
+		$table = $wpdb->prefix . 'optibehavior_insights';
+		$db    = Opti_Behavior_DB::db_for( $table );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		if ( ! $db->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+			return $out;
+		}
+
+		$columns = Opti_Behavior_Smart_Insights_Repository::get_packable_json_columns();
+		$batch   = max( 10, (int) apply_filters( 'opti_behavior_insights_json_pack_batch', 100 ) );
+		$cursor  = isset( $state['json_pack_cursor'] ) ? (int) $state['json_pack_cursor'] : 0;
+		$select  = '`' . implode( '`, `', $columns ) . '`';
+
+		while ( true ) {
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table from $wpdb->prefix, column list from get_packable_json_columns(); values bound.
+			$rows = $db->get_results(
+				$wpdb->prepare( "SELECT id, {$select} FROM `{$table}` WHERE id > %d ORDER BY id ASC LIMIT %d", $cursor, $batch ),
+				ARRAY_A
+			);
+			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+			if ( ! $rows ) {
+				unset( $state['json_pack_cursor'] );
+				$state['json_pack_done'] = time();
+				break;
+			}
+
+			foreach ( $rows as $row ) {
+				$cursor = (int) $row['id'];
+				$set    = array();
+				$values = array();
+				$saved  = 0;
+				foreach ( $columns as $column ) {
+					$value = isset( $row[ $column ] ) ? $row[ $column ] : null;
+					if ( null === $value || '' === $value ) {
+						continue;
+					}
+					$packed = Opti_Behavior_Smart_Insights_Repository::pack_json( (string) $value );
+					if ( $packed === $value ) {
+						continue;
+					}
+					$set[]    = "`{$column}` = %s";
+					$values[] = $packed;
+					$saved   += strlen( (string) $value ) - strlen( (string) $packed );
+				}
+				if ( ! $set ) {
+					continue;
+				}
+				$values[] = $cursor;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, column list from get_packable_json_columns(); every value bound through prepare().
+				$ok = $db->query( $wpdb->prepare( "UPDATE `{$table}` SET " . implode( ', ', $set ) . ', updated_at = updated_at WHERE id = %d', $values ) );
+				if ( false !== $ok ) {
+					++$out['rows'];
+					$out['bytes'] += $saved;
+				}
+			}
+
+			// Checkpoint after each batch: a kill costs one batch, never the pass.
+			$state['json_pack_cursor'] = $cursor;
+			update_option( self::STATE_OPTION, $state, false );
+
+			$stop = class_exists( 'Opti_Behavior_Background_Budget' )
+				? Opti_Behavior_Background_Budget::should_stop( $deadline )
+				: time() >= $deadline;
+			if ( $stop ) {
+				$out['pending'] = true;
+				break;
+			}
+			if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+				Opti_Behavior_Background_Budget::pause();
+			}
+		}
+
+		// The pack only frees pages INSIDE the tablespace: without an OPTIMIZE
+		// the table still reports the same size on disk. Queue one as soon as
+		// the pass is through, so the next tick reclaims the bytes (the normal
+		// DATA_FREE thresholds would not fire on a table whose rows merely got
+		// shorter).
+		// Written into the state the caller is about to save (calling
+		// request_optimize() here would be overwritten by that save).
+		if ( $out['bytes'] > 0 && empty( $out['pending'] ) ) {
+			$pending                   = isset( $state['optimize_pending'] ) && is_array( $state['optimize_pending'] ) ? $state['optimize_pending'] : array();
+			$state['optimize_pending'] = array_values( array_unique( array_merge( $pending, array( $table ) ) ) );
+			$out['pending']            = true; // One more tick, to run that OPTIMIZE.
+		}
+
+		if ( $out['rows'] > 0 && class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			Opti_Behavior_Background_Budget::log(
+				'db-schema-json-pack',
+				sprintf( 'packed cold JSON of %d insight rows', $out['rows'] ),
+				array(
+					'bytes_saved' => $out['bytes'],
+					'pending'     => $out['pending'] ? 1 : 0,
+				)
+			);
+		}
+
+		return $out;
 	}
 
 	/**
@@ -273,18 +432,18 @@ class Opti_Behavior_DB_Schema_Migration {
 	 * @return array[] { name, engine, mb, free_mb, rows }
 	 */
 	public static function list_plugin_tables() {
-		global $wpdb;
-		$like1 = $wpdb->esc_like( $wpdb->prefix . 'optibehavior_' ) . '%';
-		$like2 = $wpdb->esc_like( $wpdb->prefix . 'opti_behavior_' ) . '%';
+		$db    = Opti_Behavior_DB::db();
+		$like1 = $db->esc_like( Opti_Behavior_DB::prefix() . 'optibehavior_' ) . '%';
+		$like2 = $db->esc_like( Opti_Behavior_DB::prefix() . 'opti_behavior_' ) . '%';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
+		$rows = $db->get_results(
+			$db->prepare(
 				'SELECT TABLE_NAME AS name, ENGINE AS engine, TABLE_ROWS AS row_count,
 					(DATA_LENGTH + INDEX_LENGTH) AS bytes, DATA_FREE AS free_bytes
 				 FROM INFORMATION_SCHEMA.TABLES
 				 WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = %s AND ( TABLE_NAME LIKE %s OR TABLE_NAME LIKE %s )
 				 ORDER BY (DATA_LENGTH + INDEX_LENGTH) ASC',
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				'BASE TABLE',
 				$like1,
 				$like2
@@ -337,10 +496,11 @@ class Opti_Behavior_DB_Schema_Migration {
 	 * @return bool
 	 */
 	public static function server_supports_large_index_prefix() {
-		global $wpdb;
+		// The server that holds the plugin tables, not always the WordPress one (OPT-3199).
+		$db = Opti_Behavior_DB::db();
 		// Full server string ("10.4.28-MariaDB", "8.0.36"); db_version() strips the
 		// MariaDB marker. Same value as SELECT VERSION(), without a query.
-		$version = (string) $wpdb->db_server_info();
+		$version = (string) $db->db_server_info();
 		if ( '' === $version ) {
 			return false;
 		}

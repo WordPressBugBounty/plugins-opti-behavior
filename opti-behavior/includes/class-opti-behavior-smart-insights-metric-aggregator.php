@@ -70,9 +70,9 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 		$limit        = max( 1, min( 500, absint( $args['limit'] ) ) );
 		$min_sessions = max( 0, absint( $args['min_sessions'] ) );
 
-		$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
-		$pages_table     = $wpdb->prefix . 'optibehavior_pages';
+		$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
+		$pages_table     = Opti_Behavior_DB::table( 'pages' );
 
 		if ( ! $this->table_exists( $pageviews_table ) || ! $this->table_exists( $sessions_table ) ) {
 			return array();
@@ -113,7 +113,7 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 		$session_duration_expr    = $has_duration ? 'AVG(NULLIF(s.duration, 0))' : 'NULL';
 		$spam_clause              = ! empty( $args['exclude_spam'] ) ? $this->get_spam_exclusion_clause( 's' ) : '';
 
-		$sql = "SELECT
+		$sql = "SELECT {$this->agg_budget_hint( 'pv idx_pv_time_session' )}
 				{$page_key_expr} AS page_key,
 				MAX({$page_id_expr}) AS page_id,
 				MIN({$url_expr}) AS page_url,
@@ -134,7 +134,7 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 				{$session_duration_expr} AS avg_session_duration_fallback,
 				MAX(pv.view_time) AS last_seen_at
 			FROM {$pageviews_table} pv
-			INNER JOIN {$sessions_table} s ON pv.session_id = s.id
+			STRAIGHT_JOIN {$sessions_table} s ON pv.session_id = s.id
 			{$page_join}
 			WHERE pv.view_time BETWEEN %s AND %s{$spam_clause}
 			GROUP BY page_key
@@ -142,7 +142,18 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 			ORDER BY sessions DESC, pageviews DESC
 			LIMIT %d";
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit ), ARRAY_A );
+		// OPT-3544: on a 3.6 GB `pageviews` table this grouped aggregate measured
+		// 9.5 min, and nothing stopped three screens on the same period from
+		// starting it three times in parallel. One process computes it, the
+		// others wait on an advisory lock and read its copy.
+		$prepared = $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit );
+		$rows     = $this->aggregate_once(
+			'ob_si_pm_' . md5( $prepared ),
+			function () use ( $prepared ) {
+				return Opti_Behavior_DB::db()->get_results( $prepared, ARRAY_A );
+			},
+			array()
+		);
 		if ( ! $rows ) {
 			return array();
 		}
@@ -394,6 +405,129 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 	}
 
 	/**
+	 * Time budget (ms) the page aggregate may hold the MySQL connection.
+	 *
+	 * OPT-3544: 9.5 min measured on a 3.6 GB `pageviews` table. A budget does not
+	 * make it fast, it keeps a screen answering (last good figures) instead of
+	 * hanging. CLI and cron run unhinted: the Smart Insights aggregation pass
+	 * must be allowed to finish.
+	 *
+	 * @since 1.11.1
+	 * @return int Milliseconds; 0 = no budget.
+	 */
+	private function agg_budget_ms() {
+		$ms = ( defined( 'WP_CLI' ) && WP_CLI ) || 'cli' === PHP_SAPI || ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) ? 0 : 30000;
+
+		return max( 0, (int) apply_filters( 'opti_behavior_si_sql_budget_ms', $ms ) );
+	}
+
+	/**
+	 * Optimizer hint carrying that budget, to paste right after SELECT.
+	 *
+	 * MySQL 5.7.8+ reads `MAX_EXECUTION_TIME` and interrupts the statement
+	 * itself; MariaDB and MySQL 5.6 see a plain comment, so it is always safe.
+	 *
+	 * @since 1.11.1
+	 * @return string Hint with a trailing space, or ''.
+	 */
+	private function agg_budget_hint( $index = '' ) {
+		$hints = array();
+		$ms    = $this->agg_budget_ms();
+		if ( $ms > 0 ) {
+			$hints[] = 'MAX_EXECUTION_TIME(' . $ms . ')';
+		}
+		if ( '' !== $index ) {
+			// An unknown index name degrades to a warning (MySQL) or a plain
+			// comment (MariaDB): safe on an install whose index worker has not run.
+			$hints[] = 'INDEX(' . $index . ')';
+		}
+
+		return empty( $hints ) ? '' : '/*+ ' . implode( ' ', $hints ) . ' */ ';
+	}
+
+	/**
+	 * Whether the last query was stopped because it ran past the budget.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	private function agg_budget_exceeded() {
+		$db    = Opti_Behavior_DB::db();
+		$error = (string) ( isset( $db->last_error ) ? $db->last_error : '' );
+
+		return '' !== $error && false !== stripos( $error, 'maximum statement execution time' );
+	}
+
+	/**
+	 * Compute one heavy aggregate at most once, whoever asks (OPT-3544).
+	 *
+	 * Same shape as the X-Ray aggregates in Pro: the answer is cached for every
+	 * reader, a MySQL advisory lock makes one process compute while the others
+	 * wait and then read that cache, and a run stopped by the SQL budget opens a
+	 * cool-down instead of being restarted by every reload (the last good answer
+	 * is served meanwhile). Cache off under CLI and cron: tests and the
+	 * aggregation pass must see the live rows.
+	 *
+	 * @since 1.11.1
+	 * @param string   $key      Transient key of this aggregate.
+	 * @param callable $compute  Returns the aggregate.
+	 * @param mixed    $fallback Returned when no figure is available.
+	 * @return mixed
+	 */
+	private function aggregate_once( $key, $compute, $fallback = null ) {
+		$default = 0 === $this->agg_budget_ms() ? 0 : 300;
+		$ttl     = max( 0, (int) apply_filters( 'opti_behavior_si_agg_cache_ttl', $default, $key ) );
+		if ( 0 === $ttl ) {
+			return call_user_func( $compute );
+		}
+
+		$cached = get_transient( $key );
+		if ( is_array( $cached ) && array_key_exists( 'v', $cached ) ) {
+			return $cached['v'];
+		}
+
+		$kept = get_transient( $key . '_lg' );
+		$last = is_array( $kept ) && array_key_exists( 'v', $kept ) ? $kept['v'] : $fallback;
+		if ( get_transient( $key . '_slow' ) ) {
+			return $last;
+		}
+
+		$has_lock = class_exists( 'Opti_Behavior_Heatmap_DB_Lock' );
+		$lock     = 'ob_si_agg_' . substr( md5( $key ), 0, 22 );
+		$wait     = max( 0, (int) apply_filters( 'opti_behavior_si_agg_lock_wait', 20 ) );
+		$state    = $has_lock ? Opti_Behavior_Heatmap_DB_Lock::acquire( $lock, $wait ) : 'unsupported';
+		if ( $has_lock && Opti_Behavior_Heatmap_DB_Lock::BUSY === $state ) {
+			// Another process is on it and we waited for nothing: read what it
+			// wrote, never run the same aggregate a second time.
+			$cached = get_transient( $key );
+
+			return is_array( $cached ) && array_key_exists( 'v', $cached ) ? $cached['v'] : $last;
+		}
+
+		try {
+			// The holder may have finished while we waited for the lock.
+			$cached = get_transient( $key );
+			if ( is_array( $cached ) && array_key_exists( 'v', $cached ) ) {
+				return $cached['v'];
+			}
+			$value = call_user_func( $compute );
+			if ( $this->agg_budget_exceeded() ) {
+				set_transient( $key . '_slow', 1, (int) apply_filters( 'opti_behavior_si_agg_cooldown', 5 * MINUTE_IN_SECONDS ) );
+
+				return $last;
+			}
+			set_transient( $key, array( 'v' => $value ), $ttl );
+			set_transient( $key . '_lg', array( 'v' => $value ), DAY_IN_SECONDS );
+
+			return $value;
+		} finally {
+			if ( $has_lock ) {
+				Opti_Behavior_Heatmap_DB_Lock::release( $lock, $state );
+			}
+		}
+	}
+
+	/**
 	 * Check whether a table exists.
 	 *
 	 * @param string $table Table name.
@@ -406,7 +540,7 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 			return $this->table_exists[ $table ];
 		}
 
-		$this->table_exists[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+		$this->table_exists[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 
 		return $this->table_exists[ $table ];
 	}
@@ -426,10 +560,10 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 			return $this->column_exists[ $key ];
 		}
 
-		$this->column_exists[ $key ] = (bool) $wpdb->get_var(
+		$this->column_exists[ $key ] = (bool) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s",
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				$table,
 				$column
 			)
@@ -453,7 +587,7 @@ class Opti_Behavior_Smart_Insights_Metric_Aggregator {
 			return Opti_Behavior_Stats_Spam_Filter::session_sql( $table_alias, 'AND', true );
 		}
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		$prefix         = $table_alias ? $table_alias . '.' : '';
 		$conditions     = array();
 

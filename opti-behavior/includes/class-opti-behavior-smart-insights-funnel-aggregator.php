@@ -68,9 +68,9 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 		$limit       = max( 1, min( 200, absint( $args['limit'] ) ) );
 		$min_entries = max( 0, absint( $args['min_entries'] ) );
 
-		$funnels_table  = $wpdb->prefix . 'opti_behavior_funnels';
-		$tracking_table = $wpdb->prefix . 'opti_behavior_funnel_tracking';
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$funnels_table  = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
+		$tracking_table = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 
 		if ( ! $this->table_exists( $funnels_table ) || ! $this->table_exists( $tracking_table ) ) {
 			return array();
@@ -103,7 +103,7 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 			ORDER BY entries DESC, completions DESC
 			LIMIT %d";
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_entries, $limit ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $start_date, $end_date, $min_entries, $limit ), ARRAY_A );
 		if ( ! $rows ) {
 			return array();
 		}
@@ -167,8 +167,8 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 			return array();
 		}
 
-		$tracking_table = $wpdb->prefix . 'opti_behavior_funnel_tracking';
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$tracking_table = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		$placeholders   = implode( ',', array_fill( 0, count( $funnel_ids ), '%d' ) );
 		$params         = array_merge( $funnel_ids, array( $start_date, $end_date ) );
 		$spam_clause    = $this->get_tracking_spam_exclusion_clause( 't', $sessions_table, ! empty( $args['exclude_spam'] ) );
@@ -181,7 +181,7 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 				GROUP BY t.funnel_id, t.session_id
 			) x
 			GROUP BY x.funnel_id, x.max_step_reached";
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $params ), ARRAY_A );
 
 		$counts = array();
 		foreach ( (array) $rows as $row ) {
@@ -457,7 +457,7 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 
 		$tracking_alias = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $tracking_alias );
 		$tracking_alias = $tracking_alias ? $tracking_alias : 't';
-		$sessions_table = '' !== (string) $sessions_table ? (string) $sessions_table : $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = '' !== (string) $sessions_table ? (string) $sessions_table : Opti_Behavior_DB::table( 'sessions' );
 		$exclude_spam   = null === $exclude_spam ? $this->is_spam_excluded() : (bool) $exclude_spam;
 
 		if ( ! $this->table_exists( $sessions_table ) ) {
@@ -509,7 +509,7 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 		if ( isset( $this->table_exists[ $table ] ) ) {
 			return $this->table_exists[ $table ];
 		}
-		$this->table_exists[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+		$this->table_exists[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 		return $this->table_exists[ $table ];
 	}
 
@@ -520,7 +520,7 @@ class Opti_Behavior_Smart_Insights_Funnel_Aggregator {
 		if ( isset( $this->column_exists[ $key ] ) ) {
 			return $this->column_exists[ $key ];
 		}
-		$this->column_exists[ $key ] = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", DB_NAME, $table, $column ) );
+		$this->column_exists[ $key ] = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", Opti_Behavior_DB::name(), $table, $column ) );
 		return $this->column_exists[ $key ];
 	}
 

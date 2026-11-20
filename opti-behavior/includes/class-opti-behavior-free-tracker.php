@@ -589,17 +589,17 @@ class Opti_Behavior_Free_Tracker {
 		$window_end = $installed_at + 7 * DAY_IN_SECONDS;
 		// view_time is stored in site time (current_time( 'mysql' )).
 		$cutoff = wp_date( 'Y-m-d H:i:s', $window_end );
-		$table  = $wpdb->prefix . 'optibehavior_pageviews';
+		$table  = Opti_Behavior_DB::table( 'pageviews' );
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- one indexed row probe, once a day; table name from $wpdb->prefix.
-		$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE view_time <= %s LIMIT 1", $cutoff ) );
+		$found = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE view_time <= %s LIMIT 1", $cutoff ) );
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		if ( $found ) {
 			update_option( self::OPTION_HAS_DATA_7D, '1', false );
 			return 1;
 		}
-		if ( time() >= $window_end && empty( $wpdb->last_error ) ) {
+		if ( time() >= $window_end && empty( Opti_Behavior_DB::db()->last_error ) ) {
 			update_option( self::OPTION_HAS_DATA_7D, '0', false );
 			return 0;
 		}

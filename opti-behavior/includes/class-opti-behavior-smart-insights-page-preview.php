@@ -38,6 +38,63 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 	// Top rows read before URL variants are folded and archives dropped.
 	const CANDIDATES = 40;
 
+	/**
+	 * Time budget (ms) the WHOLE preview may hold the MySQL connection.
+	 *
+	 * OPT-3492: on a big install (4.4 M pageviews) the preview queries ran past
+	 * 18 min, so wp-admin > Smart Insights never answered — the preview is built
+	 * at render time by the locked Page X-Ray tab. As in Traffic (OPT-3393) the
+	 * budget cannot make a query fast, it turns an endless page into a handled
+	 * answer: the screen serves the last preview it managed to compute, or the
+	 * empty state, and never caches an incomplete result.
+	 *
+	 * @since 1.11.1
+	 */
+	const SQL_BUDGET_MS = 10000;
+
+	/**
+	 * Cron hook that builds the preview out of the screen (OPT-3550).
+	 *
+	 * On a 3.6 GB `pageviews` table the list query needs more than the screen's
+	 * 10 s budget (measured 78 s over 2.2 M views of the period), so the screen
+	 * can only say "not counted yet" and hand the work to a background pass that
+	 * runs unbudgeted and fills the cache. Next load reads the cache in ms.
+	 */
+	const WARM_HOOK = 'opti_behavior_si_preview_warm';
+
+	/**
+	 * How long the "a background pass is on it" marker lives.
+	 *
+	 * Long enough for the pass to finish on a huge table, short enough that a
+	 * lost cron event does not block the next try for ever.
+	 */
+	const WARMING_TTL = 900;
+
+	/**
+	 * Start of the current build (microtime), 0 when no build is running.
+	 *
+	 * @var float
+	 */
+	private static $budget_start = 0.0;
+
+	/**
+	 * True when a query of the current build was cut by the budget.
+	 *
+	 * @var bool
+	 */
+	private static $budget_hit = false;
+
+	/**
+	 * Previews already built in this request, by cache key.
+	 *
+	 * The screen asks for the preview twice (the tab and its print header). An
+	 * answer the budget cut is not cached, so without this the second call
+	 * would start the whole build again (OPT-3492).
+	 *
+	 * @var array
+	 */
+	private static $memo = array();
+
 	// Must match Pro Page_Xray: CLUSTER_OTHERS_SHARE, MIN_SESSIONS_BEHAVIOUR, CLICK_EVENTS, ROW_MIN_CLICKS.
 	const CLUSTER_OTHERS_SHARE   = 0.25;
 	const MIN_SESSIONS_BEHAVIOUR = 20;
@@ -90,6 +147,7 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 	 * @return void
 	 */
 	public static function flush_cache() {
+		self::$memo = array();
 		if ( function_exists( 'opti_behavior_delete_transients_by_prefix' ) ) {
 			opti_behavior_delete_transients_by_prefix( array( self::CACHE_PREFIX ) );
 		}
@@ -105,9 +163,37 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 	public static function get_preview( $args = array() ) {
 		$context = self::build_context( $args );
 		$key     = self::cache_key( $args );
-		$cached  = get_transient( $key );
+		if ( isset( self::$memo[ $key ] ) ) {
+			return self::$memo[ $key ];
+		}
+		$cached = get_transient( $key );
 		if ( is_array( $cached ) && isset( $cached['pages'] ) ) {
+			self::$memo[ $key ] = $cached;
+
 			return $cached;
+		}
+
+		// OPT-3550: a background pass is already counting this period. Never run
+		// the same minutes-long aggregate behind it (the QA load test saw the
+		// same query started three times by three screens): say "not counted
+		// yet", or serve the last complete copy if there is one.
+		if ( ! self::is_background() && get_transient( $key . '_warming' ) ) {
+			$answer             = self::pending_answer( $key, $context );
+			self::$memo[ $key ] = $answer;
+
+			return $answer;
+		}
+
+		// OPT-3550: on a table this big the list query cannot finish inside the
+		// screen's budget (78 s measured over 2.2 M views of the period), so the
+		// screen does not even start it: it says "being counted" at once and the
+		// background pass does the counting. A normal install still counts here.
+		if ( ! self::is_background() && self::too_big_for_the_screen() ) {
+			self::schedule_warm( $args );
+			$answer             = self::pending_answer( $key, $context );
+			self::$memo[ $key ] = $answer;
+
+			return $answer;
 		}
 
 		$result = array(
@@ -117,14 +203,223 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 				'to'   => $context['date_to'],
 			),
 		);
+		$complete = true;
+		self::budget_start();
+		$lock  = 'ob_si_prev_' . substr( md5( $key ), 0, 20 );
+		$state = self::lock_acquire( $lock );
+		if ( 'busy' === $state ) {
+			// Another process holds the build: read what it wrote, or answer
+			// "not counted yet" — never count the same period twice in parallel.
+			$cached = get_transient( $key );
+			if ( is_array( $cached ) && isset( $cached['pages'] ) ) {
+				self::$memo[ $key ] = $cached;
+
+				return $cached;
+			}
+			$answer             = self::pending_answer( $key, $context );
+			self::$memo[ $key ] = $answer;
+
+			return $answer;
+		}
 		try {
 			$result['pages'] = self::build_pages( $context );
 		} catch ( Throwable $e ) {
 			$result['pages'] = array();
+			$complete        = false;
+		} finally {
+			self::lock_release( $lock, $state );
 		}
+		if ( self::budget_exceeded() ) {
+			$complete = false;
+		}
+
+		// OPT-3492: an incomplete answer is never cached (it would freeze an
+		// empty screen for CACHE_TTL). The page shows the last complete preview
+		// if there is one, otherwise says so — OPT-3550: an empty list with no
+		// message reads as "Smart Insights does not work" — and the counting is
+		// handed to a background pass that may run as long as it needs.
+		if ( ! $complete ) {
+			self::schedule_warm( $args );
+			$answer             = self::pending_answer( $key, $context );
+			self::$memo[ $key ] = $answer;
+
+			return $answer;
+		}
+
 		set_transient( $key, $result, self::CACHE_TTL );
+		self::set_last_good( $key, $result );
+		delete_transient( $key . '_warming' );
+		self::$memo[ $key ] = $result;
 
 		return $result;
+	}
+
+	/**
+	 * The answer of a build that could not be counted in time (OPT-3550).
+	 *
+	 * The last complete copy when there is one (figures, marked `stale`),
+	 * otherwise an empty list marked `pending`: the screen must say "being
+	 * counted", never show an empty list as if there were no data.
+	 *
+	 * @since 1.11.1
+	 * @param string $key     Cache key.
+	 * @param array  $context Build context.
+	 * @return array
+	 */
+	private static function pending_answer( $key, $context ) {
+		$last = self::get_last_good( $key );
+		if ( is_array( $last ) && isset( $last['pages'] ) ) {
+			$last['stale'] = true;
+
+			return $last;
+		}
+
+		return array(
+			'pages'   => array(),
+			'range'   => array(
+				'from' => $context['date_from'],
+				'to'   => $context['date_to'],
+			),
+			'pending' => true,
+		);
+	}
+
+	/**
+	 * Whether `pageviews` is too big to be counted inside a screen (OPT-3550).
+	 *
+	 * Row estimate of INFORMATION_SCHEMA (free, no scan), kept a few hours.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	private static function too_big_for_the_screen() {
+		/**
+		 * Row estimate above which the list is only counted in the background.
+		 *
+		 * @since 1.11.1
+		 * @param int $rows Row estimate of the pageviews table.
+		 */
+		$limit = (int) apply_filters( 'opti_behavior_smart_insights_preview_inline_row_limit', 500000 );
+		if ( $limit <= 0 ) {
+			return false;
+		}
+		$cached = get_transient( self::CACHE_PREFIX . 'rows' );
+		if ( false !== $cached ) {
+			return (int) $cached > $limit;
+		}
+
+		$db    = Opti_Behavior_DB::db();
+		$table = Opti_Behavior_DB::table( 'pageviews' );
+		$rows  = (int) $db->get_var(
+			$db->prepare(
+				'SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
+				$table
+			)
+		);
+		set_transient( self::CACHE_PREFIX . 'rows', $rows, 6 * HOUR_IN_SECONDS );
+
+		return $rows > $limit;
+	}
+
+	/**
+	 * Whether this request may count without a budget (cron, WP-CLI, tests).
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	private static function is_background() {
+		$background = 'cli' === PHP_SAPI
+			|| ( defined( 'WP_CLI' ) && WP_CLI )
+			|| ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() );
+
+		/**
+		 * Filters whether this request counts as a background pass.
+		 *
+		 * A background pass counts without a budget and ignores the "being
+		 * counted" marker. Tests use it to exercise the screen path from CLI.
+		 *
+		 * @since 1.11.1
+		 * @param bool $background True = cron / CLI.
+		 */
+		return (bool) apply_filters( 'opti_behavior_smart_insights_preview_background', $background );
+	}
+
+	/**
+	 * Hand the counting of this period to a background pass (OPT-3550).
+	 *
+	 * @since 1.11.1
+	 * @param array $args Preview args as the screen asked them.
+	 * @return void
+	 */
+	private static function schedule_warm( $args ) {
+		if ( self::is_background() ) {
+			return;
+		}
+		$key = self::cache_key( $args );
+		set_transient( $key . '_warming', time(), self::WARMING_TTL );
+		if ( ! function_exists( 'wp_next_scheduled' ) ) {
+			return;
+		}
+		$payload = array( is_array( $args ) ? $args : array() );
+		if ( ! wp_next_scheduled( self::WARM_HOOK, $payload ) ) {
+			wp_schedule_single_event( time() + 15, self::WARM_HOOK, $payload );
+		}
+	}
+
+	/**
+	 * Cron pass: count this period without a budget and fill the cache.
+	 *
+	 * @since 1.11.1
+	 * @param array $args Preview args.
+	 * @return void
+	 */
+	public static function run_warm( $args = array() ) {
+		$key = self::cache_key( $args );
+		unset( self::$memo[ $key ] );
+		delete_transient( $key );
+		// A cron turn is not a screen: no budget, so the count can finish.
+		add_filter( 'opti_behavior_smart_insights_preview_sql_budget_ms', '__return_zero', 99 );
+		try {
+			self::get_preview( $args );
+		} catch ( Throwable $e ) {
+			// Next pass tries again; the screen keeps saying "being counted".
+			$ignored = $e;
+		} finally {
+			remove_filter( 'opti_behavior_smart_insights_preview_sql_budget_ms', '__return_zero', 99 );
+			delete_transient( $key . '_warming' );
+		}
+	}
+
+	/**
+	 * Take the build lock of one period, when the server has advisory locks.
+	 *
+	 * @since 1.11.1
+	 * @param string $name Lock name.
+	 * @return string `got`, `busy` or `unsupported`.
+	 */
+	private static function lock_acquire( $name ) {
+		if ( ! class_exists( 'Opti_Behavior_Heatmap_DB_Lock' ) ) {
+			return 'unsupported';
+		}
+		$wait  = max( 0, (int) apply_filters( 'opti_behavior_smart_insights_preview_lock_wait', 5 ) );
+		$state = Opti_Behavior_Heatmap_DB_Lock::acquire( $name, $wait );
+
+		return Opti_Behavior_Heatmap_DB_Lock::BUSY === $state ? 'busy' : $state;
+	}
+
+	/**
+	 * Release it.
+	 *
+	 * @since 1.11.1
+	 * @param string $name  Lock name.
+	 * @param string $state What acquire() answered.
+	 * @return void
+	 */
+	private static function lock_release( $name, $state ) {
+		if ( 'unsupported' === $state || 'busy' === $state || ! class_exists( 'Opti_Behavior_Heatmap_DB_Lock' ) ) {
+			return;
+		}
+		Opti_Behavior_Heatmap_DB_Lock::release( $name, $state );
 	}
 
 	/**
@@ -242,6 +537,15 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 			}
 		}
 		if ( empty( $picked ) ) {
+			return array();
+		}
+
+		// OPT-3492: budget already spent on the page rows — the extras would run
+		// without any budget left, so the build stops here and get_preview()
+		// serves the last complete preview instead of caching a half answer.
+		if ( self::budget_total_ms() > 0 && self::budget_remaining_ms() <= 0 ) {
+			self::$budget_hit = true;
+
 			return array();
 		}
 
@@ -462,6 +766,126 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 	}
 
 	/**
+	 * Budget (ms) for the whole preview, filterable.
+	 *
+	 * @since 1.11.1
+	 * @return int Milliseconds; 0 = no budget.
+	 */
+	private static function budget_total_ms() {
+		/**
+		 * Time budget (ms) the whole preview may spend in MySQL.
+		 *
+		 * @since 1.11.1
+		 * @param int $ms Default SQL_BUDGET_MS.
+		 */
+		return max( 0, (int) apply_filters( 'opti_behavior_smart_insights_preview_sql_budget_ms', self::SQL_BUDGET_MS ) );
+	}
+
+	/**
+	 * Open a build: the budget clock starts now.
+	 *
+	 * @since 1.11.1
+	 * @return void
+	 */
+	private static function budget_start() {
+		self::$budget_start = microtime( true );
+		self::$budget_hit   = false;
+	}
+
+	/**
+	 * Budget left for the next query.
+	 *
+	 * @since 1.11.1
+	 * @return int Milliseconds left; 0 when the budget is spent.
+	 */
+	private static function budget_remaining_ms() {
+		$total = self::budget_total_ms();
+		if ( $total <= 0 ) {
+			return 0;
+		}
+		$spent = (int) round( ( microtime( true ) - self::$budget_start ) * 1000 );
+
+		return max( 0, $total - $spent );
+	}
+
+	/**
+	 * Optimizer hint of the next query: the budget left, plus an index hint.
+	 *
+	 * MySQL 5.7.8+ reads `MAX_EXECUTION_TIME` and interrupts the statement by
+	 * itself; every other server (MariaDB, MySQL 5.6) sees a plain comment and
+	 * runs as before, so the hint is always safe to add. An unknown index name
+	 * degrades to a warning (MySQL) or a comment (MariaDB) too, so it is also
+	 * safe on an install where the background index worker has not run yet.
+	 *
+	 * @since 1.11.1
+	 * @param string $index Optional `INDEX(alias name)` body, e.g. 'pv idx_pv_time_session'.
+	 * @return string Hint with a trailing space, or ''.
+	 */
+	private static function budget_hint( $index = '' ) {
+		$hints = array();
+		$left  = self::budget_remaining_ms();
+		if ( self::budget_total_ms() > 0 ) {
+			$hints[] = 'MAX_EXECUTION_TIME(' . max( 1, $left ) . ')';
+		}
+		if ( '' !== $index ) {
+			$hints[] = 'INDEX(' . $index . ')';
+		}
+
+		return empty( $hints ) ? '' : '/*+ ' . implode( ' ', $hints ) . ' */ ';
+	}
+
+	/**
+	 * Whether the last query was interrupted because it ran past the budget.
+	 *
+	 * Remembers it for the whole build: an interrupted query means the preview
+	 * is incomplete, whatever the following ones answer.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	private static function budget_exceeded() {
+		$db    = Opti_Behavior_DB::db();
+		$error = (string) ( isset( $db->last_error ) ? $db->last_error : '' );
+		if ( '' !== $error && false !== stripos( $error, 'maximum statement execution time' ) ) {
+			self::$budget_hit = true;
+		}
+
+		return self::$budget_hit;
+	}
+
+	/**
+	 * Last complete preview, kept 24 h beside the cache (OPT-3492).
+	 *
+	 * @since 1.11.1
+	 * @param string $key Preview transient key.
+	 * @return array|false
+	 */
+	private static function get_last_good( $key ) {
+		return get_transient( $key . '_lg' );
+	}
+
+	/**
+	 * Store that copy (an empty preview is not worth keeping).
+	 *
+	 * @since 1.11.1
+	 * @param string $key    Preview transient key.
+	 * @param array  $result Complete preview.
+	 * @return void
+	 */
+	private static function set_last_good( $key, $result ) {
+		if ( empty( $result['pages'] ) ) {
+			return;
+		}
+		/**
+		 * How long the last complete preview is kept as a fallback.
+		 *
+		 * @since 1.11.1
+		 * @param int $ttl Seconds (default one day).
+		 */
+		set_transient( $key . '_lg', $result, (int) apply_filters( 'opti_behavior_smart_insights_preview_last_good_ttl', DAY_IN_SECONDS ) );
+	}
+
+	/**
 	 * Traffic-scope SQL of the canonical repository (Traffic's universe).
 	 *
 	 * @param array $context Context.
@@ -500,8 +924,8 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 	private static function query_page_rows( $context, $groups = null ) {
 		global $wpdb;
 
-		$pageviews = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions  = $wpdb->prefix . 'optibehavior_sessions';
+		$pageviews = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions  = Opti_Behavior_DB::table( 'sessions' );
 		$scope     = self::scope_sql( $context );
 		// A page view counts only with its session row (Traffic's universe).
 		$where  = 'pv.view_time >= %s AND pv.view_time < %s AND s.id IS NOT NULL' . $scope['sql'];
@@ -534,9 +958,15 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregates on plugin tables (names from $wpdb->prefix); the placeholders of the page-id IN() list live in the WHERE fragment and those of the group CASE in the SELECT, all bound through $wpdb->prepare(); scope SQL comes from the canonical repository builder; result cached in a transient by get_preview().
-		$rows = $wpdb->get_results(
+		// OPT-3492: start from pageviews (STRAIGHT_JOIN) on the index that fits
+		// the filter — the dated scan without a page list, the page list when
+		// the groups are known. Left alone, MySQL starts from `sessions` with no
+		// key at all (ALL + temporary + filesort) and the date filter reduces
+		// nothing. The hint carries the budget left for this build.
+		$hint = self::budget_hint( is_array( $groups ) ? 'pv idx_pv_page_time_sess' : 'pv idx_pv_time_session' );
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
-				"SELECT {$case} AS gid,
+				"SELECT {$hint}STRAIGHT_JOIN {$case} AS gid,
 					COUNT(DISTINCT pv.session_id) AS sessions,
 					COUNT(DISTINCT CASE WHEN s.is_bounce = 1 AND (s.page_views IS NULL OR s.page_views <= 1) THEN pv.session_id END) AS bounce_sessions,
 					COALESCE(AVG(NULLIF(pv.scroll_depth, 0)), 0) AS scroll_depth
@@ -549,6 +979,9 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 			),
 			ARRAY_A
 		);
+		if ( self::budget_exceeded() ) {
+			return array();
+		}
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$out = array();
@@ -575,16 +1008,18 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 	private static function query_site_row( $context ) {
 		global $wpdb;
 
-		$pageviews = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions  = $wpdb->prefix . 'optibehavior_sessions';
+		$pageviews = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions  = Opti_Behavior_DB::table( 'sessions' );
 		$scope     = self::scope_sql( $context );
 		$where     = 'pv.view_time >= %s AND pv.view_time < %s AND s.id IS NOT NULL' . $scope['sql'];
 		$params    = array_merge( array( $context['sql_start'], $context['sql_end'] ), $scope['params'] );
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter -- See query_page_rows().
-		$r = $wpdb->get_row(
+		// Same plan as query_page_rows(): pageviews first, dated index, budget.
+		$hint = self::budget_hint( 'pv idx_pv_time_session' );
+		$r    = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
-				"SELECT COUNT(DISTINCT pv.session_id) AS sessions,
+				"SELECT {$hint}STRAIGHT_JOIN COUNT(DISTINCT pv.session_id) AS sessions,
 					COUNT(DISTINCT CASE WHEN s.is_bounce = 1 AND (s.page_views IS NULL OR s.page_views <= 1) THEN pv.session_id END) AS bounce_sessions,
 					COALESCE(AVG(NULLIF(pv.scroll_depth, 0)), 0) AS scroll_depth
 				FROM {$pageviews} pv
@@ -596,7 +1031,7 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 		);
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-		if ( empty( $r ) || (int) $r['sessions'] <= 0 ) {
+		if ( self::budget_exceeded() || empty( $r ) || (int) $r['sessions'] <= 0 ) {
 			return array();
 		}
 
@@ -620,10 +1055,10 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 		if ( empty( $ids ) ) {
 			return array();
 		}
-		$table = $wpdb->prefix . 'optibehavior_pages';
+		$table = Opti_Behavior_DB::table( 'pages' );
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Lookup on a plugin table; cached by get_preview().
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, url, title FROM {$table} WHERE id IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')',
 				$ids
@@ -667,28 +1102,30 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 			return array();
 		}
 		$ids      = array_keys( $rep_of );
-		$events   = $wpdb->prefix . 'optibehavior_events';
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$events   = Opti_Behavior_DB::table( 'events' );
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		$scope    = self::scope_sql( $context );
 		$where    = 'e.page_id2 IN (' . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ') AND e.event IN (' . self::CLICK_EVENTS . ') AND e.insert_at >= %s AND e.insert_at < %s' . $scope['sql'];
 		$params   = array_merge( $ids, array( $context['sql_start'], $context['sql_end'] ), $scope['params'] );
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Click events (ids 16 / 17) of plugin tables; the page-id IN() placeholders live in the WHERE fragment and are bound through $wpdb->prepare(); scope SQL from the canonical builder; cached by get_preview().
-		$totals = $wpdb->get_results(
+		// OPT-3492: events first (the page-id filter is the selective one) and
+		// the budget left for this build.
+		$totals = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
-				"SELECT e.page_id2 AS pid, COUNT(*) AS total
+				"SELECT " . self::budget_hint() . "STRAIGHT_JOIN e.page_id2 AS pid, COUNT(*) AS total
 				FROM {$events} e LEFT JOIN {$sessions} s ON s.id = e.session_id
 				WHERE {$where} GROUP BY e.page_id2",
 				$params
 			),
 			ARRAY_A
 		);
-		if ( empty( $totals ) ) {
+		if ( self::budget_exceeded() || empty( $totals ) ) {
 			return array();
 		}
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
-				"SELECT e.page_id2 AS pid, COALESCE(NULLIF(e.element_selector, ''), NULLIF(e.element_text, ''), e.element_tag) AS el,
+				"SELECT " . self::budget_hint() . "STRAIGHT_JOIN e.page_id2 AS pid, COALESCE(NULLIF(e.element_selector, ''), NULLIF(e.element_text, ''), e.element_tag) AS el,
 					MAX(e.element_text) AS txt, MAX(LOWER(e.element_tag)) AS tag, MAX(e.element_href) AS href, MAX(LOWER(e.element_type)) AS etype,
 					MAX(e.element_class) AS cls, MAX(e.element_id) AS eid, COUNT(*) AS c
 				FROM {$events} e LEFT JOIN {$sessions} s ON s.id = e.session_id
@@ -699,6 +1136,10 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+		if ( self::budget_exceeded() ) {
+			return array();
+		}
 
 		// The URL variants of a page answer for the page.
 		$total = array();
@@ -753,15 +1194,15 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 		if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Funnel_Aggregator' ) ) {
 			return array();
 		}
-		$table = $wpdb->prefix . 'opti_behavior_funnels';
+		$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema probe; result cached by get_preview().
-		if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
+		if ( $table !== Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
 			return array();
 		}
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Funnel definitions (plugin table, name from $wpdb->prefix); cached by get_preview().
 		// OPT-1619: suggested template funnels (not confirmed) are left out.
 		$confirmed = class_exists( 'Opti_Behavior_Funnel_Database' ) ? Opti_Behavior_Funnel_Database::confirmed_sql() : '';
-		$funnels   = (array) $wpdb->get_results( "SELECT id, name, steps FROM {$table} WHERE COALESCE(status, 'active') IN ('active', ''){$confirmed} LIMIT 200", ARRAY_A );
+		$funnels   = (array) Opti_Behavior_DB::db()->get_results( "SELECT id, name, steps FROM {$table} WHERE COALESCE(status, 'active') IN ('active', ''){$confirmed} LIMIT 200", ARRAY_A );
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( empty( $funnels ) ) {
 			return array();
@@ -796,6 +1237,14 @@ class Opti_Behavior_Smart_Insights_Page_Preview {
 			}
 		}
 		if ( empty( $matches ) ) {
+			return array();
+		}
+
+		// The aggregator runs its own queries, outside this hint: with no budget
+		// left the funnel facts are dropped rather than held (OPT-3492).
+		if ( self::budget_total_ms() > 0 && self::budget_remaining_ms() <= 0 ) {
+			self::$budget_hit = true;
+
 			return array();
 		}
 

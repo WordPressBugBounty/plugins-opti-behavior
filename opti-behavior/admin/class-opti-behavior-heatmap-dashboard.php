@@ -174,6 +174,19 @@ class Opti_Behavior_Heatmap_Dashboard {
 	const HEATMAP_SYNC_BATCH_SIZE    = 25;
 
 	/**
+	 * Bounds of the reconcile pass (OPT-3461). Before them, one tick of this
+	 * cron scanned the files of 25 pages with no time limit: on a big site the
+	 * hook held wp-cron.php for up to 6 246 s until PHP was killed at 120 s
+	 * inside a query, and every later task of the tick never ran.
+	 *
+	 * The fallback lock option is only used where GET_LOCK does not exist.
+	 */
+	const HEATMAP_SYNC_LOCK_OPTION   = 'opti_behavior_heatmap_sync_reconcile_lock';
+	const HEATMAP_SYNC_BUDGET        = 20;
+	const HEATMAP_SYNC_SKIP_OPTION   = 'opti_behavior_heatmap_sync_slow_pages';
+	const HEATMAP_SYNC_MAX_STRIKES   = 3;
+
+	/**
 	 * Top Pages "Hot" badge: minimum page views in the previous period (the
 	 * base) and minimum rise in percent (OPT-590, see is_top_page_hot()).
 	 */
@@ -498,6 +511,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		add_action( 'wp_ajax_opti_behavior_cleanup_orphaned', array( $this, 'ajax_cleanup_orphaned' ) );
 		// Maintenance AJAX handlers
 		add_action( 'wp_ajax_opti_behavior_fix_android_os', array( $this, 'ajax_fix_android_os' ) );
+		// Storage screen without a page reload (OPT-3795): both storage blocks
+		// act, answer and follow their move through this one endpoint.
+		add_action( 'wp_ajax_opti_behavior_storage_panel', array( $this, 'ajax_storage_panel' ) );
 		// Scheduled Reports AJAX handlers
 		add_action( 'wp_ajax_optibehavior_get_schedule', array( $this, 'ajax_get_schedule' ) );
 		add_action( 'wp_ajax_optibehavior_save_schedule', array( $this, 'ajax_save_schedule' ) );
@@ -2237,9 +2253,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		} else {
 			// Total heatmaps (pages with events) from database
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from $wpdb->prefix, event numbers are hardcoded integers
-			$total_heatmaps = $wpdb->get_var(
+			$total_heatmaps = Opti_Behavior_DB::db()->get_var(
 				"SELECT COUNT(DISTINCT page_id2)
-				FROM " . $wpdb->prefix . "optibehavior_events
+				FROM " . Opti_Behavior_DB::table( 'events' ) . "
 				WHERE event IN (16, 17, 32, 33, 48, 49)"
 			);
 		}
@@ -2265,9 +2281,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		} else {
 			// Get this week's heatmaps from database
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-			$this_week_heatmaps = $wpdb->get_var( $wpdb->prepare(
+			$this_week_heatmaps = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 				"SELECT COUNT(DISTINCT page_id2)
-				FROM " . $wpdb->prefix . "optibehavior_events
+				FROM " . Opti_Behavior_DB::table( 'events' ) . "
 				WHERE event IN (16, 17, 32, 33, 48, 49)
 				AND insert_at >= %s",
 				$week_ago
@@ -2291,9 +2307,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		} else{
 			// Get total clicks from database
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from $wpdb->prefix, event numbers are hardcoded integers
-			$total_clicks = $wpdb->get_var(
+			$total_clicks = Opti_Behavior_DB::db()->get_var(
 				"SELECT COUNT(*)
-				FROM " . $wpdb->prefix . "optibehavior_events
+				FROM " . Opti_Behavior_DB::table( 'events' ) . "
 				WHERE event IN (16, 17)"
 			);
 		}
@@ -2311,9 +2327,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		} else {
 			// Get this week's clicks from database
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-			$this_week_clicks = $wpdb->get_var( $wpdb->prepare(
+			$this_week_clicks = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM " . $wpdb->prefix . "optibehavior_events
+				FROM " . Opti_Behavior_DB::table( 'events' ) . "
 				WHERE event IN (16, 17)
 				AND insert_at >= %s",
 				$week_ago
@@ -2347,9 +2363,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$sessions_spam_clause = $this->get_spam_exclusion_clause( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix; spam clause built from sanitized identifiers.
-		$total_sessions = (int) $wpdb->get_var(
+		$total_sessions = (int) Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(*)
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 			WHERE 1=1" . $sessions_spam_clause
 		);
 
@@ -2357,9 +2373,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// Total Heatmaps / Total Clicks cards: what % of all-time sessions
 		// started this week.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix; spam clause built from sanitized identifiers.
-		$this_week_sessions = (int) $wpdb->get_var( $wpdb->prepare(
+		$this_week_sessions = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT COUNT(*)
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 			WHERE s.start_time >= %s" . $sessions_spam_clause,
 			$week_ago
 		));
@@ -2370,18 +2386,18 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// Average time on page - calculate total duration divided by total page views
 		// This gives the true average time spent per page view across all sessions
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-		$avg_time = $wpdb->get_var(
+		$avg_time = Opti_Behavior_DB::db()->get_var(
 			"SELECT ROUND(SUM(duration) / SUM(page_views))
-			FROM " . $wpdb->prefix . "optibehavior_sessions
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . "
 			WHERE duration > 0 AND page_views > 0"
 		);
 		$avg_time = $avg_time ? intval($avg_time) : 0;
 
 		// Time improvement (this week vs all time average)
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-		$this_week_avg_time = $wpdb->get_var( $wpdb->prepare(
+		$this_week_avg_time = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT ROUND(SUM(duration) / SUM(page_views))
-			FROM " . $wpdb->prefix . "optibehavior_sessions
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . "
 			WHERE duration > 0 AND page_views > 0
 			AND start_time >= %s",
 			$week_ago
@@ -2411,9 +2427,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// Get page title from database
 			if ( $hottest_page_id ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-				$hottest_page = $wpdb->get_row( $wpdb->prepare(
+				$hottest_page = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 					"SELECT title, url
-					FROM " . $wpdb->prefix . "optibehavior_pages
+					FROM " . Opti_Behavior_DB::table( 'pages' ) . "
 					WHERE id = %d",
 					$hottest_page_id
 				) );
@@ -2427,10 +2443,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 		} else {
 			// Get hottest page from database
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-			$hottest_page = $wpdb->get_row(
+			$hottest_page = Opti_Behavior_DB::db()->get_row(
 				"SELECT p.title, p.url, COUNT(*) as clicks
-				FROM " . $wpdb->prefix . "optibehavior_events e
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_pages p ON e.page_id2 = p.id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id
 				WHERE e.event IN (16, 17)
 				GROUP BY e.page_id2
 				ORDER BY clicks DESC
@@ -2453,16 +2469,16 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// [0 %, 100 %]; the new formula guarantees that.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-		$pageviews_with_click = (int) $wpdb->get_var(
+		$pageviews_with_click = (int) Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(DISTINCT CONCAT_WS('|', session_id, page_id2))
-			FROM " . $wpdb->prefix . "optibehavior_events
+			FROM " . Opti_Behavior_DB::table( 'events' ) . "
 			WHERE event IN (16, 17)"
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-		$total_pageviews = (int) $wpdb->get_var(
+		$total_pageviews = (int) Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(*)
-			FROM " . $wpdb->prefix . "optibehavior_pageviews"
+			FROM " . Opti_Behavior_DB::table( 'pageviews' )
 		);
 
 		$conversion_rate = $total_pageviews > 0 ?
@@ -2472,18 +2488,18 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// numerator is unique (session, page) pairs with clicks in the window,
 		// denominator is pageview rows in the window. Result always ≤ 100 %.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-		$this_week_pageviews_with_click = (int) $wpdb->get_var( $wpdb->prepare(
+		$this_week_pageviews_with_click = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT COUNT(DISTINCT CONCAT_WS('|', session_id, page_id2))
-			FROM " . $wpdb->prefix . "optibehavior_events
+			FROM " . Opti_Behavior_DB::table( 'events' ) . "
 			WHERE event IN (16, 17)
 			AND insert_at >= %s",
 			$week_ago
 		));
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-		$this_week_views = (int) $wpdb->get_var( $wpdb->prepare(
+		$this_week_views = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT COUNT(*)
-			FROM " . $wpdb->prefix . "optibehavior_pageviews
+			FROM " . Opti_Behavior_DB::table( 'pageviews' ) . "
 			WHERE view_time >= %s",
 			$week_ago
 		));
@@ -2619,9 +2635,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 				// Get page info from database
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-				$page_info = $wpdb->get_row( $wpdb->prepare(
+				$page_info = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 					"SELECT id, title, url, update_at
-					FROM " . $wpdb->prefix . "optibehavior_pages
+					FROM " . Opti_Behavior_DB::table( 'pages' ) . "
 					WHERE id = %d",
 					$page_data['page_id']
 				) );
@@ -2661,15 +2677,15 @@ class Opti_Behavior_Heatmap_Dashboard {
 				COUNT(CASE WHEN e.event = 48 THEN 1 END) as attention_pc,
 				COUNT(CASE WHEN e.event = 49 THEN 1 END) as attention_mobile,
 				MAX(e.insert_at) as last_event_time
-			FROM " . $wpdb->prefix . "optibehavior_pages p
-			LEFT JOIN " . $wpdb->prefix . "optibehavior_events e ON p.id = e.page_id2
+			FROM " . Opti_Behavior_DB::table( 'pages' ) . " p
+			LEFT JOIN " . Opti_Behavior_DB::table( 'events' ) . " e ON p.id = e.page_id2
 			WHERE e.event IN (16, 17, 32, 33, 48, 49)
 			GROUP BY p.id
 			HAVING (click_pc + click_mobile + breakaway_pc + breakaway_mobile + attention_pc + attention_mobile) > 0
 			ORDER BY last_event_time DESC";
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static query with no user input, no dynamic parameters
-			$results = $wpdb->get_results( $query );
+			$results = Opti_Behavior_DB::db()->get_results( $query );
 		}
 
 		$heatmaps = array();
@@ -2678,9 +2694,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		foreach ($results as $row) {
 			// Get session count for this page URL using pageviews table
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-			$session_count = $wpdb->get_var($wpdb->prepare(
+			$session_count = Opti_Behavior_DB::db()->get_var($wpdb->prepare(
 				"SELECT COUNT(DISTINCT pv.session_id)
-				FROM " . $wpdb->prefix . "optibehavior_pageviews pv
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
 				WHERE pv.url = %s OR pv.url LIKE %s",
 				$row->url,
 				$row->url . '%'
@@ -2689,9 +2705,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// If no pageviews data, try sessions table with entry_page/exit_page
 			if (!$session_count) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-				$session_count = $wpdb->get_var($wpdb->prepare(
+				$session_count = Opti_Behavior_DB::db()->get_var($wpdb->prepare(
 					"SELECT COUNT(DISTINCT id)
-					FROM " . $wpdb->prefix . "optibehavior_sessions
+					FROM " . Opti_Behavior_DB::table( 'sessions' ) . "
 					WHERE entry_page = %s OR exit_page = %s OR entry_page LIKE %s OR exit_page LIKE %s",
 					$row->url,
 					$row->url,
@@ -2897,14 +2913,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 				if ($start_date && $end_date) {
 					$count_params = array_merge(array($start_date, $end_date), $search_params);
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-					$total = (int) $wpdb->get_var( $wpdb->prepare(
-						"SELECT COUNT(DISTINCT e.page_id2) FROM " . $wpdb->prefix . "optibehavior_events e INNER JOIN " . $wpdb->prefix . "optibehavior_pages p ON e.page_id2 = p.id WHERE e.event IN (16,17,32,33,48,49) AND e.insert_at BETWEEN %s AND %s AND (p.title LIKE %s OR p.url LIKE %s)",
+					$total = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+						"SELECT COUNT(DISTINCT e.page_id2) FROM " . Opti_Behavior_DB::table( 'events' ) . " e INNER JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id WHERE e.event IN (16,17,32,33,48,49) AND e.insert_at BETWEEN %s AND %s AND (p.title LIKE %s OR p.url LIKE %s)",
 						$count_params
 					));
 				} else {
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-					$total = (int) $wpdb->get_var( $wpdb->prepare(
-						"SELECT COUNT(DISTINCT e.page_id2) FROM " . $wpdb->prefix . "optibehavior_events e INNER JOIN " . $wpdb->prefix . "optibehavior_pages p ON e.page_id2 = p.id WHERE e.event IN (16,17,32,33,48,49) AND (p.title LIKE %s OR p.url LIKE %s)",
+					$total = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+						"SELECT COUNT(DISTINCT e.page_id2) FROM " . Opti_Behavior_DB::table( 'events' ) . " e INNER JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id WHERE e.event IN (16,17,32,33,48,49) AND (p.title LIKE %s OR p.url LIKE %s)",
 						$search_params
 					));
 				}
@@ -2912,13 +2928,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// Without search, original query
 				if ($start_date && $end_date) {
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-					$total = (int) $wpdb->get_var( $wpdb->prepare(
-						"SELECT COUNT(DISTINCT page_id2) FROM " . $wpdb->prefix . "optibehavior_events e WHERE e.event IN (16,17,32,33,48,49) AND e.insert_at BETWEEN %s AND %s",
+					$total = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+						"SELECT COUNT(DISTINCT page_id2) FROM " . Opti_Behavior_DB::table( 'events' ) . " e WHERE e.event IN (16,17,32,33,48,49) AND e.insert_at BETWEEN %s AND %s",
 						$start_date, $end_date
 					));
 				} else {
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-					$total = (int) $wpdb->get_var( "SELECT COUNT(DISTINCT page_id2) FROM " . $wpdb->prefix . "optibehavior_events WHERE event IN (16,17,32,33,48,49)" );
+					$total = (int) Opti_Behavior_DB::db()->get_var( "SELECT COUNT(DISTINCT page_id2) FROM " . Opti_Behavior_DB::table( 'events' ) . " WHERE event IN (16,17,32,33,48,49)" );
 				}
 			}
 			if ($total === 0) { return array(array(), 0); }
@@ -2930,15 +2946,15 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// session_pages + recordings counts used below, so a page's
 				// numbers changed depending on the sort column. All orderings now
 				// share the single canonical-overlaid query path below.
-				$pages_table = $wpdb->prefix . 'optibehavior_pages';
-				$events_table = $wpdb->prefix . 'optibehavior_events';
-				$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
+				$pages_table = Opti_Behavior_DB::table( 'pages' );
+				$events_table = Opti_Behavior_DB::table( 'events' );
+				$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 
 				// Check if Pro version tables exist (for seamless Free/Pro compatibility)
-				$recordings_table = $wpdb->prefix . 'optibehavior_recordings';
-				$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
-				$visitors_table = $wpdb->prefix . 'optibehavior_visitors';
-				$session_pages_table = $wpdb->prefix . 'optibehavior_session_pages';
+				$recordings_table = Opti_Behavior_DB::table( 'recordings' );
+				$sessions_table = Opti_Behavior_DB::table( 'sessions' );
+				$visitors_table = Opti_Behavior_DB::table( 'visitors' );
+				$session_pages_table = Opti_Behavior_DB::table( 'session_pages' );
 
 				// Check if Pro plugin is active (not just if table exists)
 				$has_pro_tables = function_exists('opti_behavior_pro_active') && opti_behavior_pro_active();
@@ -2989,7 +3005,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// Note: sessions subquery uses hardcoded dates, no extra placeholders needed
 			$params[] = $per_page; $params[] = $offset;
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names are prefixed safely, ORDER BY/direction are validated, all user inputs properly parameterized
-			$results = $wpdb->get_results( $wpdb->prepare($sql, $params) );
+			$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare($sql, $params) );
 
 			$display_sessions_map = array();
 			$display_desktop_map  = array();
@@ -3308,7 +3324,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// Filter by search term if provided — matches title OR URL so
 			// users can search by either (matches the placeholder "Search heatmaps...").
 			if ( ! empty( $search ) ) {
-				$pages_table = $wpdb->prefix . 'optibehavior_pages';
+				$pages_table = Opti_Behavior_DB::table( 'pages' );
 				$all_page_ids = array_map( function( $page ) {
 					return $page['page_id'];
 				}, $pages_data );
@@ -3322,7 +3338,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 					$query_params = array_merge( $all_page_ids, array( $search_like, $search_like ) );
 
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Query string built with table prefix and placeholders
-					$matching_ids = $wpdb->get_col( $wpdb->prepare( $query_string, $query_params ) );
+					$matching_ids = Opti_Behavior_DB::db()->get_col( $wpdb->prepare( $query_string, $query_params ) );
 					$matching_ids = array_map( 'intval', $matching_ids );
 
 					// Filter pages_data to only include matching pages
@@ -3498,21 +3514,21 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// Query database for page info (title, url)
 			$page_info_results = array();
 			if ( ! empty( $page_ids ) ) {
-				$pages_table = $wpdb->prefix . 'optibehavior_pages';
+				$pages_table = Opti_Behavior_DB::table( 'pages' );
 				$placeholders = implode( ',', array_fill( 0, count( $page_ids ), '%d' ) );
 
 				// Build query string using sprintf to avoid interpolation warnings
 				$query_string = "SELECT id, title, url FROM " . $pages_table . " WHERE id IN (" . $placeholders . ")";
 
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Query string built with table prefix and placeholders, all IDs are properly parameterized
-				$page_info_results = $wpdb->get_results( $wpdb->prepare( $query_string, $page_ids ), 'OBJECT_K' );
+				$page_info_results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $query_string, $page_ids ), 'OBJECT_K' );
 			}
 
 			// Check if events table exists (works in both free and pro versions)
-			$events_table = $wpdb->prefix . 'optibehavior_events';
+			$events_table = Opti_Behavior_DB::table( 'events' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$has_events_table = ( $wpdb->get_var( "SHOW TABLES LIKE '" . $events_table . "'" ) === $events_table );
+			$has_events_table = ( Opti_Behavior_DB::db()->get_var( "SHOW TABLES LIKE '" . $events_table . "'" ) === $events_table );
 
 			$desktop_recordings_map = array();
 			$mobile_recordings_map = array();
@@ -3766,8 +3782,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 				$map[ $page_id ] = 0;
 			}
 
-			$table_recordings    = $wpdb->prefix . 'optibehavior_recordings';
-			$table_session_pages = $wpdb->prefix . 'optibehavior_session_pages';
+			$table_recordings    = Opti_Behavior_DB::table( 'recordings' );
+			$table_session_pages = Opti_Behavior_DB::table( 'session_pages' );
 
 			// Build placeholders for page IDs
 			$placeholders = implode( ',', array_fill( 0, count( $page_ids ), '%d' ) );
@@ -3794,7 +3810,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			);
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Query is safely constructed from prepared parts above.
-			$results = $wpdb->get_results( $query );
+			$results = Opti_Behavior_DB::db()->get_results( $query );
 
 			foreach ( $results as $row ) {
 				$map[ $row->page_id ] = intval( $row->session_count );
@@ -3848,11 +3864,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		if ( ! empty( $unchecked ) ) {
-			$pages_table  = $wpdb->prefix . 'optibehavior_pages';
+			$pages_table  = Opti_Behavior_DB::table( 'pages' );
 			$placeholders = implode( ',', array_fill( 0, count( $unchecked ), '%d' ) );
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Primary-key lookup; table name from $wpdb->prefix, ids parameterized.
-			$existing = $wpdb->get_col( $wpdb->prepare(
+			$existing = Opti_Behavior_DB::db()->get_col( $wpdb->prepare(
 				"SELECT id FROM {$pages_table} WHERE id IN ({$placeholders})",
 				$unchecked
 			) );
@@ -3912,13 +3928,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 	private function get_heatmap_pages_data_from_mapping_table() {
 		global $wpdb;
 
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 		if ( $table_exists !== $table_name ) {
 			return array();
 		}
 
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			"SELECT page_id, url, click_count, move_count, scroll_count, last_data_at
 			FROM {$table_name}
 			WHERE click_count > 0 OR move_count > 0 OR scroll_count > 0
@@ -4037,8 +4053,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 		}
 
-		$upload_dir      = wp_upload_dir();
-		$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 		$start_ts        = $start_date ? strtotime( $start_date ) : null;
 		$end_ts          = $end_date ? strtotime( $end_date ) : null;
 		$folder_map      = array(
@@ -4316,13 +4331,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema capability probe; result cached for the request.
-		$count = (int) $wpdb->get_var(
+		$count = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s",
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				$table,
 				'agg_synced_at'
 			)
@@ -4383,6 +4398,110 @@ class Opti_Behavior_Heatmap_Dashboard {
 	}
 
 	/**
+	 * The wall-time budget a background pass may really use (OPT-3461).
+	 *
+	 * The caller's budget is kept, but never longer than max_execution_time
+	 * minus 15 s: on Windows the time PHP counts is wall-clock time, so a pass
+	 * that only checked its budget AFTER a page could run for 120 s and be
+	 * killed inside a query ("Maximum execution time of 120 seconds exceeded"
+	 * in class-wpdb.php), taking every later cron task of the tick with it.
+	 *
+	 * @since 1.11.1
+	 * @param float|null $time_budget Budget asked by the caller (null = unbounded).
+	 * @return float|null Seconds, or null when the caller wants no bound.
+	 */
+	private function heatmap_sync_time_budget( $time_budget ) {
+		if ( null === $time_budget ) {
+			return null;
+		}
+
+		$budget = max( 1.0, (float) $time_budget );
+		$max    = (int) ini_get( 'max_execution_time' );
+
+		if ( $max > 0 ) {
+			$budget = min( $budget, max( 2.0, (float) $max - 15.0 ) );
+		}
+
+		return $budget;
+	}
+
+	/**
+	 * True when a background pass must stop now (OPT-3461): checked BEFORE each
+	 * page, not only after one was synced, so a single heavy page cannot run
+	 * without any limit.
+	 *
+	 * @since 1.11.1
+	 * @param float|null $time_budget Budget asked by the caller (null = unbounded).
+	 * @param float      $started     microtime( true ) when the pass started.
+	 * @return bool
+	 */
+	private function heatmap_sync_out_of_time( $time_budget, $started ) {
+		$budget = $this->heatmap_sync_time_budget( $time_budget );
+
+		if ( null === $budget ) {
+			return false;
+		}
+
+		return ( microtime( true ) - (float) $started ) >= $budget;
+	}
+
+	/**
+	 * Take the single-flight lock of a background heatmap pass (OPT-3461).
+	 *
+	 * GET_LOCK answers for the whole database, so it is tried first. A database
+	 * engine without GET_LOCK (SQLite) used to make the lock fail OPEN, and two
+	 * overlapping cron ticks each scanned the files; there the atomic option
+	 * lock of Opti_Behavior_Background_Budget (one INSERT, TTL, expired lock
+	 * taken over) is used instead.
+	 *
+	 * @since 1.11.1
+	 * @param string $lock_name   GET_LOCK name.
+	 * @param string $option_name Option name of the fallback lock.
+	 * @param int    $ttl         Lifetime of the fallback lock, in seconds.
+	 * @return string '' when another pass holds it, else the state to release with.
+	 */
+	private function claim_heatmap_background_lock( $lock_name, $option_name, $ttl ) {
+		$state = Opti_Behavior_Heatmap_DB_Lock::acquire( $lock_name, 0 );
+
+		if ( Opti_Behavior_Heatmap_DB_Lock::BUSY === $state ) {
+			return '';
+		}
+
+		if ( Opti_Behavior_Heatmap_DB_Lock::UNSUPPORTED === $state ) {
+			if ( ! class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+				return 'none'; // Nothing to lock with: behave as before.
+			}
+
+			return Opti_Behavior_Background_Budget::claim_lock( $option_name, $ttl ) ? 'option' : '';
+		}
+
+		return Opti_Behavior_Heatmap_DB_Lock::ACQUIRED;
+	}
+
+	/**
+	 * Release a lock taken by {@see self::claim_heatmap_background_lock()}.
+	 *
+	 * @since 1.11.1
+	 * @param string $lock_name   GET_LOCK name.
+	 * @param string $option_name Option name of the fallback lock.
+	 * @param string $held        Value returned when the lock was taken.
+	 * @return void
+	 */
+	private function release_heatmap_background_lock( $lock_name, $option_name, $held ) {
+		if ( 'option' === $held ) {
+			if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+				Opti_Behavior_Background_Budget::release_lock( $option_name );
+			}
+
+			return;
+		}
+
+		if ( Opti_Behavior_Heatmap_DB_Lock::ACQUIRED === $held ) {
+			Opti_Behavior_Heatmap_DB_Lock::release( $lock_name, Opti_Behavior_Heatmap_DB_Lock::ACQUIRED );
+		}
+	}
+
+	/**
 	 * Body of the aggregate-column sync. Only ever runs under the
 	 * 'opti_behavior_agg_sync' advisory lock acquired by the public entry.
 	 *
@@ -4395,7 +4514,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 	private function sync_heatmap_aggregate_columns_locked( $page_ids = null, $time_budget = null, $batch_max = null ) {
 		global $wpdb;
 
-		$table        = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table        = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$default_spam = $this->get_default_spam_exclusion_enabled() ? 1 : 0;
 
 		$where  = "(agg_synced_at IS NULL OR agg_spam_state <> %d) AND (click_count > 0 OR move_count > 0 OR scroll_count > 0) AND page_id > 0";
@@ -4414,7 +4533,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$params[]    = $max > 0 ? $max : $default_max;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared with placeholders; identifiers hard-coded.
-		$stale_ids = $wpdb->get_col(
+		$stale_ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare( "SELECT DISTINCT page_id FROM {$table} WHERE {$where} ORDER BY last_data_at DESC LIMIT %d", $params )
 		);
 		$stale_ids = array_values( array_filter( array_map( 'intval', (array) $stale_ids ) ) );
@@ -4444,7 +4563,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// Process in small chunks so the wall-time budget is honoured between
 		// chunks — a cold cache on a huge site can no longer block the request.
 		foreach ( array_chunk( $stale_ids, 10 ) as $chunk ) {
-			if ( null !== $time_budget && $synced > 0 && ( microtime( true ) - $started ) >= (float) $time_budget ) {
+			// OPT-3461: the budget is read before the chunk even when nothing was
+			// synced yet ($synced > 0 used to let one heavy page run without any
+			// limit until PHP was killed).
+			if ( $this->heatmap_sync_out_of_time( $time_budget, $started ) ) {
 				break;
 			}
 
@@ -4468,7 +4590,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$row_ids_by_page = array();
 			$chunk_ph        = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared with placeholders; identifier hard-coded.
-			$id_rows = $wpdb->get_results(
+			$id_rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare( "SELECT id, page_id FROM {$table} WHERE page_id IN ({$chunk_ph})", $chunk )
 			);
 			foreach ( (array) $id_rows as $ir ) {
@@ -4476,6 +4598,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 
 			foreach ( $chunk as $pid ) {
+				// OPT-3461: and before each page of the chunk.
+				if ( $this->heatmap_sync_out_of_time( $time_budget, $started ) ) {
+					break 2;
+				}
+
 				$m = isset( $metrics[ $pid ] ) ? $metrics[ $pid ] : array();
 
 				$cpc = isset( $m['click_pc'] ) ? (int) $m['click_pc'] : 0;
@@ -4523,11 +4650,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 					// Defensive fallback: no id resolved (row vanished mid-batch)
 					// — keep the page synced via the legacy page_id predicate.
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate column maintenance; values are computed ints/strings.
-					$wpdb->update( $table, $data, array( 'page_id' => $pid ), $formats, array( '%d' ) );
+					Opti_Behavior_DB::db()->update( $table, $data, array( 'page_id' => $pid ), $formats, array( '%d' ) );
 				} else {
 					foreach ( $target_ids as $row_id ) {
 						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate column maintenance; values are computed ints/strings.
-						$wpdb->update( $table, $data, array( 'id' => $row_id ), $formats, array( '%d' ) );
+						Opti_Behavior_DB::db()->update( $table, $data, array( 'id' => $row_id ), $formats, array( '%d' ) );
 					}
 				}
 				++$synced;
@@ -4599,11 +4726,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return false;
 		}
 
-		$table        = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table        = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$default_spam = $this->get_default_spam_exclusion_enabled() ? 1 : 0;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifiers hard-coded.
-		$found = $wpdb->get_var(
+		$found = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT 1 FROM {$table}
 				WHERE (agg_synced_at IS NULL OR agg_spam_state <> %d)
@@ -4654,7 +4781,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return array();
 		}
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$sql   = "SELECT page_id FROM {$table}
 			WHERE agg_synced_at IS NULL
 				AND agg_has_data = 0
@@ -4669,7 +4796,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Read-only probe; identifiers hard-coded, limit prepared.
-		$ids = $wpdb->get_col( $sql );
+		$ids = Opti_Behavior_DB::db()->get_col( $sql );
 
 		return array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
 	}
@@ -4789,18 +4916,18 @@ class Opti_Behavior_Heatmap_Dashboard {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema capability probe; result cached for the request.
-		$table_ok = (bool) $wpdb->get_var(
-			$wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'optibehavior_heatmap_daily' )
+		$table_ok = (bool) Opti_Behavior_DB::db()->get_var(
+			$wpdb->prepare( 'SHOW TABLES LIKE %s', Opti_Behavior_DB::table( 'heatmap_daily' ) )
 		);
 
 		$cols_ok = false;
 		if ( $table_ok ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema capability probe; result cached for the request.
-			$cols_ok = (bool) $wpdb->get_var(
+			$cols_ok = (bool) Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					'SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s',
-					DB_NAME,
-					$wpdb->prefix . 'optibehavior_heatmap_pages',
+					Opti_Behavior_DB::name(),
+					Opti_Behavior_DB::table( 'heatmap_pages' ),
 					'daily_synced_at'
 				)
 			);
@@ -4866,8 +4993,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 	private function sync_heatmap_daily_index_locked( $page_ids = null, $time_budget = null, $batch_max = null ) {
 		global $wpdb;
 
-		$pages_table  = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$daily_table  = $wpdb->prefix . 'optibehavior_heatmap_daily';
+		$pages_table  = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$daily_table  = Opti_Behavior_DB::table( 'heatmap_daily' );
 		$default_spam = $this->get_default_spam_exclusion_enabled() ? 1 : 0;
 
 		$where  = "(daily_synced_at IS NULL OR daily_spam_state <> %d) AND (click_count > 0 OR move_count > 0 OR scroll_count > 0) AND page_id > 0";
@@ -4886,7 +5013,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$params[]    = $max > 0 ? $max : $default_max;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared with placeholders; identifiers hard-coded.
-		$stale_ids = $wpdb->get_col(
+		$stale_ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare( "SELECT DISTINCT page_id FROM {$pages_table} WHERE {$where} ORDER BY last_data_at DESC LIMIT %d", $params )
 		);
 		$stale_ids = array_values( array_filter( array_map( 'intval', (array) $stale_ids ) ) );
@@ -4904,8 +5031,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$this->get_allowed_heatmap_session_lookup_for_pages( $stale_ids );
 		}
 
-		$upload_dir      = wp_upload_dir();
-		$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 		$started         = microtime( true );
 		$now             = current_time( 'mysql' );
 		$synced          = 0;
@@ -4913,7 +5039,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$storage         = class_exists( 'Opti_Behavior_Heatmap_Storage' ) ? Opti_Behavior_Heatmap_Storage::get_instance() : null;
 
 		foreach ( array_chunk( $stale_ids, 10 ) as $chunk ) {
-			if ( null !== $time_budget && $synced > 0 && ( microtime( true ) - $started ) >= (float) $time_budget ) {
+			// OPT-3461: same rule as the aggregate sync — the budget decides even
+			// before the first page is derived.
+			if ( $this->heatmap_sync_out_of_time( $time_budget, $started ) ) {
 				break;
 			}
 
@@ -4926,7 +5054,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$row_ids_by_page = array();
 			$chunk_ph        = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared with placeholders; identifier hard-coded.
-			$id_rows = $wpdb->get_results(
+			$id_rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare( "SELECT id, page_id FROM {$pages_table} WHERE page_id IN ({$chunk_ph}) ORDER BY id ASC", $chunk )
 			);
 			foreach ( (array) $id_rows as $ir ) {
@@ -4934,6 +5062,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 
 			foreach ( $chunk as $pid ) {
+				// OPT-3461: and before each page of the chunk.
+				if ( $this->heatmap_sync_out_of_time( $time_budget, $started ) ) {
+					break 2;
+				}
+
 				$derived = $this->derive_heatmap_daily_rows_for_page( $pid, $base_upload_dir );
 
 				// Previous stored file total for the exact estimate correction.
@@ -4944,7 +5077,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// stamp would miss those write-time increments and double-count
 				// them on the first pass after ingest.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier hard-coded.
-				$prev_total      = (int) $wpdb->get_var(
+				$prev_total      = (int) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare( "SELECT COALESCE(SUM(file_count), 0) FROM {$daily_table} WHERE page_id = %d", $pid )
 				);
 				$estimate_delta += ( $derived['file_total'] - $prev_total );
@@ -4952,7 +5085,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// Full replace: DELETE + bulk INSERT keeps vanished days from
 				// lingering (files deleted/reset since the last derivation).
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier hard-coded.
-				$wpdb->query( $wpdb->prepare( "DELETE FROM {$daily_table} WHERE page_id = %d", $pid ) );
+				Opti_Behavior_DB::db()->query( $wpdb->prepare( "DELETE FROM {$daily_table} WHERE page_id = %d", $pid ) );
 
 				if ( ! empty( $derived['rows'] ) ) {
 					foreach ( array_chunk( $derived['rows'], 100 ) as $row_chunk ) {
@@ -4987,7 +5120,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 							$values[] = $now;
 						}
 						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared with placeholders; identifiers hard-coded.
-						$wpdb->query(
+						Opti_Behavior_DB::db()->query(
 							$wpdb->prepare(
 								"INSERT INTO {$daily_table}
 								(page_id, day, click_pc, click_mobile, att_pc, att_mobile, break_pc, break_mobile,
@@ -5006,7 +5139,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				if ( $canonical_id ) {
 					foreach ( $target_ids as $row_id ) {
 						// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Index-state maintenance; computed values.
-						$wpdb->update(
+						Opti_Behavior_DB::db()->update(
 							$pages_table,
 							array(
 								'daily_synced_at'  => $now,
@@ -5021,7 +5154,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				} else {
 					// Row vanished mid-batch — legacy page_id predicate fallback.
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Index-state maintenance; computed values.
-					$wpdb->update(
+					Opti_Behavior_DB::db()->update(
 						$pages_table,
 						array(
 							'daily_synced_at'  => $now,
@@ -5199,11 +5332,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return false;
 		}
 
-		$table        = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table        = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$default_spam = $this->get_default_spam_exclusion_enabled() ? 1 : 0;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifiers hard-coded.
-		$found = $wpdb->get_var(
+		$found = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT 1 FROM {$table}
 				WHERE (daily_synced_at IS NULL OR daily_spam_state <> %d)
@@ -5445,13 +5578,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 			'more'           => false,
 		);
 
-		$pages_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$daily_table = $wpdb->prefix . 'optibehavior_heatmap_daily';
+		$pages_table = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$daily_table = Opti_Behavior_DB::table( 'heatmap_daily' );
 		$cursor      = max( 0, (int) get_option( self::HEATMAP_RECONCILE_CURSOR_OPTION, 0 ) );
 		$batch_max   = max( 1, (int) $batch_max );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier hard-coded.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT page_id, MIN(daily_synced_at) AS synced_at
 				FROM {$pages_table}
@@ -5482,7 +5615,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$stored = array();
 		$ph     = implode( ',', array_fill( 0, count( $page_ids ), '%d' ) );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier hard-coded.
-		$sum_rows = $wpdb->get_results(
+		$sum_rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT page_id, COALESCE(SUM(file_count), 0) AS files FROM {$daily_table} WHERE page_id IN ({$ph}) GROUP BY page_id",
 				$page_ids
@@ -5492,8 +5625,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$stored[ (int) $sr->page_id ] = (int) $sr->files;
 		}
 
-		$upload_dir      = wp_upload_dir();
-		$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 		$started         = microtime( true );
 		$now             = current_time( 'mysql' );
 		$last_pid        = $cursor;
@@ -5525,14 +5657,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// nothing left to derive - drop the daily rows and settle the
 				// index/estimate directly (spec P4.2 vanished-dir case).
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier hard-coded.
-				$wpdb->query( $wpdb->prepare( "DELETE FROM {$daily_table} WHERE page_id = %d", $pid ) );
+				Opti_Behavior_DB::db()->query( $wpdb->prepare( "DELETE FROM {$daily_table} WHERE page_id = %d", $pid ) );
 				// Also invalidate the ALL-TIME aggregate columns: the table's
 				// all-time fast path reads agg_interactions, which still holds
 				// the pre-deletion value — without this the vanished page keeps
 				// reporting its old interactions forever. The agg sync re-derives
 				// from the (now empty) disk state to an exact zero.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifier hard-coded.
-				$wpdb->query(
+				Opti_Behavior_DB::db()->query(
 					$wpdb->prepare(
 						"UPDATE {$pages_table}
 						SET daily_synced_at = %s, daily_file_count = 0, agg_synced_at = NULL
@@ -5773,7 +5905,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$core     = Opti_Behavior_Heatmap_Core::get_instance();
 			$database = $core ? $core->get_database() : null;
 			if ( $database && method_exists( $database, 'is_large_table' ) ) {
-				$large = $database->is_large_table( $wpdb->prefix . 'optibehavior_pageviews' );
+				$large = $database->is_large_table( Opti_Behavior_DB::table( 'pageviews' ) );
 				if ( ! $large ) {
 					/**
 					 * Heatmap mapping rows above which the Heatmaps list and stats
@@ -5789,9 +5921,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 						// enough (one row per URL variant) for an index count.
 						$rows = get_transient( 'opti_behavior_hm_mapping_rows' );
 						if ( false === $rows ) {
-							$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+							$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 							// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Size guard on own table; cached in a transient right below.
-							$rows = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+							$rows = (int) Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM {$table}" );
 							set_transient( 'opti_behavior_hm_mapping_rows', $rows, HOUR_IN_SECONDS );
 						}
 						$large = (int) $rows > $threshold;
@@ -5840,7 +5972,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return array();
 		}
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$sql   = "SELECT DISTINCT page_id FROM {$table}
 			WHERE daily_synced_at IS NULL
 				AND (click_count > 0 OR move_count > 0 OR scroll_count > 0)
@@ -5852,7 +5984,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Read-only probe; identifiers hard-coded, limit prepared.
-		$ids = $wpdb->get_col( $sql );
+		$ids = Opti_Behavior_DB::db()->get_col( $sql );
 
 		return array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
 	}
@@ -5941,8 +6073,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		global $wpdb;
-		$daily_table = $wpdb->prefix . 'optibehavior_heatmap_daily';
-		$pages_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$daily_table = Opti_Behavior_DB::table( 'heatmap_daily' );
+		$pages_table = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		$exclude_sql = '';
 		$params      = array( $day_start, $day_end );
@@ -5955,7 +6087,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared with placeholders; identifiers hard-coded. Indexed O(pages) SUM by design.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				// EXISTS on the mapping table (semi-join, never fans out even
 				// though page_id carries a non-unique index): the per-day
@@ -6277,14 +6409,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 			'complete'  => false,
 		);
 
-		$events_table  = $wpdb->prefix . 'optibehavior_events';
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
-		$pages_table   = $wpdb->prefix . 'optibehavior_pages';
-		$registry_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$events_table  = Opti_Behavior_DB::table( 'events' );
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
+		$pages_table   = Opti_Behavior_DB::table( 'pages' );
+		$registry_table = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		foreach ( array( $events_table, $sessions_table, $pages_table, $registry_table ) as $table ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence guard; runs on cron only.
-			if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+			if ( ! Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
 				$result['complete'] = true;
 				return $result;
 			}
@@ -6315,9 +6447,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// events table, so candidate pages come from the per-page daily
 				// index (fed by the JSON write path, already spam-filtered at
 				// write time via the session's traffic verdict).
-				$daily_table = $wpdb->prefix . 'optibehavior_heatmap_daily';
+				$daily_table = Opti_Behavior_DB::table( 'heatmap_daily' );
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Cron-time backfill scan; no caching.
-				$candidates = $wpdb->get_results(
+				$candidates = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
 						"SELECT d.page_id AS page_id,
 							SUM(d.click_pc + d.click_mobile) AS click_count,
@@ -6337,7 +6469,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				);
 			} else {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Cron-time backfill scan; no caching.
-			$candidates = $wpdb->get_results(
+			$candidates = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT e.page_id2 AS page_id,
 						SUM(CASE WHEN e.event IN (16,17) THEN 1 ELSE 0 END) AS click_count,
@@ -6387,7 +6519,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// Resolve the page's current URL; without it we cannot compute a
 				// url_hash matching the write path — skip (cursor still advances).
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; id prepared.
-				$url = $wpdb->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table}
+				$url = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table}
 					WHERE id = %d", $page_id ) );
 				// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 				if ( ! $url && $storage ) {
@@ -6408,7 +6540,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// Race guard: re-check no row was created since the batch SELECT
 				// (e.g. live traffic wrote one) to avoid a duplicate registry row.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table; values prepared.
-				$exists = (int) $wpdb->get_var(
+				$exists = (int) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare(
 						"SELECT COUNT(*) FROM {$registry_table} WHERE page_id = %d OR url_hash = %s",
 						$page_id,
@@ -6422,7 +6554,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; wpdb->insert prepares values.
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-				$inserted = $wpdb->insert(
+				$inserted = Opti_Behavior_DB::db()->insert(
 					$registry_table,
 					array(
 						'page_id'      => $page_id,
@@ -6504,13 +6636,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$table = $wpdb->prefix . $suffix;
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence guard; cron-only fallback.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+			if ( ! Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
 				continue;
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			}
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; id prepared; page_id is indexed.
-			$candidate = (string) $wpdb->get_var(
+			$candidate = (string) Opti_Behavior_DB::db_for( $table )->get_var(
 				$wpdb->prepare(
 					"SELECT url FROM {$table} WHERE page_id = %d ORDER BY id DESC LIMIT 1",
 					$page_id
@@ -6769,16 +6901,16 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// FALLBACK (no completed pass yet): registry-rows comparison, so
 			// first-run self-heal on a gutted registry still works.
 			global $wpdb;
-			$registry_table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+			$registry_table = Opti_Behavior_DB::table( 'heatmap_pages' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence guard; cron only.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $registry_table ) ) ) {
+			if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $registry_table ) ) ) {
 				return false;
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			}
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; no user input.
-			$registry_rows = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$registry_table}" );
+			$registry_rows = (int) Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM {$registry_table}" );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 			$ratio = (float) apply_filters( 'opti_behavior_heatmap_rebuild_divergence_ratio', 3.0 );
@@ -7426,10 +7558,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		try {
-			$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+			$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Safety check; runs on cron, not the request hot path.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+			if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
 				$result['complete'] = true;
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 				return $result;
@@ -7442,7 +7574,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			while ( true ) {
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; values prepared.
-				$page_ids = $wpdb->get_col(
+				$page_ids = Opti_Behavior_DB::db()->get_col(
 					$wpdb->prepare(
 						"SELECT DISTINCT page_id FROM {$table} WHERE page_id > %d ORDER BY page_id ASC LIMIT %d",
 						$cursor,
@@ -7562,18 +7694,23 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		$result = array( 'processed' => 0, 'cursor' => (int) get_option( self::HEATMAP_SYNC_CURSOR_OPTION, 0 ), 'wrapped' => false );
 
-		$got_lock = $this->acquire_heatmap_compute_lock( self::HEATMAP_SYNC_LOCK_NAME, 5 );
-		if ( ! $got_lock ) {
-			// Another run (cron tick or manual Repair) is already scanning;
-			// skip this tick, the recurring cron will retry shortly.
+		// OPT-3461: atomic single-flight. GET_LOCK first (whole database), the
+		// atomic option lock where the engine has no GET_LOCK — the old helper
+		// let a tick through on such an engine, so two passes scanned the files
+		// at the same time. A pass that is already running makes this tick leave
+		// at once, with one line in the history.
+		$got_lock = $this->claim_heatmap_background_lock( self::HEATMAP_SYNC_LOCK_NAME, self::HEATMAP_SYNC_LOCK_OPTION, 120 );
+		if ( '' === $got_lock ) {
+			$this->log_heatmap_sync_pass( 0, 0, 0.0, false, 'busy' );
+
 			return $result;
 		}
 
 		try {
-			$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+			$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Safety check; runs on cron, not the request hot path.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+			if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
 				return $result;
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			}
@@ -7582,7 +7719,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; values prepared.
-			$page_ids = $wpdb->get_col(
+			$page_ids = Opti_Behavior_DB::db()->get_col(
 				$wpdb->prepare(
 					"SELECT DISTINCT page_id FROM {$table} WHERE page_id > %d ORDER BY page_id ASC LIMIT %d",
 					$cursor,
@@ -7600,7 +7737,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				$wrapped = true;
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; value prepared.
-				$page_ids = $wpdb->get_col(
+				$page_ids = Opti_Behavior_DB::db()->get_col(
 					$wpdb->prepare(
 						"SELECT DISTINCT page_id FROM {$table} ORDER BY page_id ASC LIMIT %d",
 						self::HEATMAP_SYNC_BATCH_SIZE
@@ -7617,27 +7754,181 @@ class Opti_Behavior_Heatmap_Dashboard {
 				return $result;
 			}
 
-			$this->merge_heatmap_sync_status_into_cache( $this->compute_heatmap_sync_status_for_pages( $page_ids ) );
+			// OPT-3461: ONE page at a time, with the remaining time read before
+			// each of them. A page too heavy for one pass no longer blocks the
+			// others: the cursor stops on the last page really done and the next
+			// tick continues after it. Three passes in a row broken by the same
+			// page mark it "skipped" (one line in the history) so the pass cannot
+			// loop on it for ever.
+			$budget   = (float) Opti_Behavior_Background_Budget::seconds( self::HEATMAP_SYNC_BUDGET );
+			$started  = microtime( true );
+			$strikes  = $this->heatmap_sync_strikes();
+			$done     = array();
+			$skipped  = 0;
+			$resumed  = false;
 
-			// Non-destructive detection of stale duplicate mapping rows
-			// (spec §3.4, finding 4): log only, never delete/merge — 3.1's
-			// multi-dir resolution already makes sure a stale row can never
-			// shadow the real one for scanning purposes.
-			$this->log_stale_heatmap_mapping_rows( $page_ids );
+			foreach ( $page_ids as $pid ) {
+				if ( $this->heatmap_sync_out_of_time( $budget, $started ) ) {
+					$resumed = true;
+					break;
+				}
 
-			$new_cursor = max( $page_ids );
-			update_option( self::HEATMAP_SYNC_CURSOR_OPTION, $new_cursor, false );
+				if ( isset( $strikes[ $pid ] ) && (int) $strikes[ $pid ] >= self::HEATMAP_SYNC_MAX_STRIKES ) {
+					++$skipped;
+					$done[] = $pid; // Counted as passed so the cursor moves on.
+					continue;
+				}
+
+				$page_started = microtime( true );
+
+				/**
+				 * Fires before the reconcile pass reads one page (OPT-3461).
+				 *
+				 * Lets a host (or a test) watch, or slow down, the per-page work
+				 * of this cron: the pass checks its remaining time before every
+				 * page, so whatever happens here is bounded by the budget.
+				 *
+				 * @since 1.11.1
+				 * @param int $pid Page id about to be read.
+				 */
+				do_action( 'opti_behavior_heatmap_sync_before_page', $pid );
+
+				try {
+					$this->merge_heatmap_sync_status_into_cache( $this->compute_heatmap_sync_status_for_pages( array( $pid ) ) );
+
+					// Non-destructive detection of stale duplicate mapping rows
+					// (spec §3.4, finding 4): log only, never delete/merge — 3.1's
+					// multi-dir resolution already makes sure a stale row can never
+					// shadow the real one for scanning purposes.
+					$this->log_stale_heatmap_mapping_rows( array( $pid ) );
+					$done[] = $pid;
+				} catch ( Throwable $e ) {
+					$strikes[ $pid ] = ( isset( $strikes[ $pid ] ) ? (int) $strikes[ $pid ] : 0 ) + 1;
+					continue;
+				}
+
+				// A page that ate the whole budget on its own gets a strike: on
+				// its own it is not an error, but three in a row means it can
+				// never finish and the pass stops trying it.
+				if ( ( microtime( true ) - $page_started ) >= $budget ) {
+					$strikes[ $pid ] = ( isset( $strikes[ $pid ] ) ? (int) $strikes[ $pid ] : 0 ) + 1;
+				} elseif ( isset( $strikes[ $pid ] ) ) {
+					unset( $strikes[ $pid ] );
+				}
+			}
+
+			$this->save_heatmap_sync_strikes( $strikes );
+
+			$new_cursor = ! empty( $done ) ? max( $done ) : $cursor;
+			if ( ! empty( $done ) ) {
+				update_option( self::HEATMAP_SYNC_CURSOR_OPTION, $new_cursor, false );
+			}
+
+			$elapsed = microtime( true ) - $started;
+			$this->log_heatmap_sync_pass( count( $done ), $skipped, $elapsed, $resumed, $resumed ? 'budget' : 'done' );
 
 			$result = array(
-				'processed' => count( $page_ids ),
+				'processed' => count( $done ),
 				'cursor'    => $new_cursor,
 				'wrapped'   => $wrapped,
 			);
 		} finally {
-			$this->release_heatmap_compute_lock( self::HEATMAP_SYNC_LOCK_NAME, $got_lock );
+			$this->release_heatmap_background_lock( self::HEATMAP_SYNC_LOCK_NAME, self::HEATMAP_SYNC_LOCK_OPTION, $got_lock );
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Pages that broke a reconcile pass, and how many times in a row
+	 * (OPT-3461). Not autoloaded, 100 entries at most.
+	 *
+	 * @since 1.11.1
+	 * @return array<int,int> page_id => strikes.
+	 */
+	private function heatmap_sync_strikes() {
+		$stored  = get_option( self::HEATMAP_SYNC_SKIP_OPTION, array() );
+		$strikes = array();
+
+		if ( ! is_array( $stored ) ) {
+			return $strikes;
+		}
+
+		foreach ( $stored as $pid => $count ) {
+			$pid = absint( $pid );
+			if ( $pid > 0 && (int) $count > 0 ) {
+				$strikes[ $pid ] = (int) $count;
+			}
+		}
+
+		return $strikes;
+	}
+
+	/**
+	 * Store the strike map, smallest page ids first, 100 entries at most.
+	 *
+	 * @since 1.11.1
+	 * @param array<int,int> $strikes page_id => strikes.
+	 * @return void
+	 */
+	private function save_heatmap_sync_strikes( $strikes ) {
+		$strikes = is_array( $strikes ) ? $strikes : array();
+		ksort( $strikes );
+		$strikes = array_slice( $strikes, 0, 100, true );
+
+		if ( empty( $strikes ) ) {
+			delete_option( self::HEATMAP_SYNC_SKIP_OPTION );
+
+			return;
+		}
+
+		if ( false === add_option( self::HEATMAP_SYNC_SKIP_OPTION, $strikes, '', 'no' ) ) {
+			update_option( self::HEATMAP_SYNC_SKIP_OPTION, $strikes, false );
+		}
+	}
+
+	/**
+	 * One readable line per reconcile pass in the Clean-up History (OPT-3461):
+	 * pages done, pages skipped, seconds, and whether the next pass resumes.
+	 *
+	 * @since 1.11.1
+	 * @param int    $processed Pages really read.
+	 * @param int    $skipped   Pages left out after three strikes.
+	 * @param float  $elapsed   Seconds of the pass.
+	 * @param bool   $resumed   True when the budget stopped the pass.
+	 * @param string $status    'done', 'budget' or 'busy'.
+	 * @return void
+	 */
+	private function log_heatmap_sync_pass( $processed, $skipped, $elapsed, $resumed, $status ) {
+		if ( ! class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			return;
+		}
+
+		if ( 'busy' === $status ) {
+			Opti_Behavior_Background_Budget::log(
+				'heatmap_sync',
+				__( 'Heatmap sync check: another pass was already running, this one stopped at once.', 'opti-behavior' ),
+				array( 'status' => 'skipped' )
+			);
+
+			return;
+		}
+
+		Opti_Behavior_Background_Budget::log(
+			'heatmap_sync',
+			sprintf(
+				/* translators: 1: pages read, 2: pages left out, 3: seconds, 4: "yes" or "no". */
+				__( 'Heatmap sync check: %1$s pages read, %2$s left out, %3$s s, continues next time: %4$s.', 'opti-behavior' ),
+				number_format_i18n( (int) $processed ),
+				number_format_i18n( (int) $skipped ),
+				number_format_i18n( round( (float) $elapsed, 1 ), 1 ),
+				$resumed ? __( 'yes', 'opti-behavior' ) : __( 'no', 'opti-behavior' )
+			),
+			array(
+				'status' => 'budget' === $status ? 'partial' : 'done',
+				'rows'   => (int) $processed,
+			)
+		);
 	}
 
 	/**
@@ -7673,11 +7964,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return;
 		}
 
-		$table        = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table        = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$placeholders = implode( ',', array_fill( 0, count( $page_ids ), '%d' ) );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; ids prepared.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, page_id, url_hash, url FROM {$table} WHERE page_id IN ({$placeholders}) ORDER BY page_id ASC, id ASC",
 				$page_ids
@@ -7707,14 +7998,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$already_logged = array();
 		}
 
-		$pages_table   = $wpdb->prefix . 'optibehavior_pages';
+		$pages_table   = Opti_Behavior_DB::table( 'pages' );
 		$debug_manager = null;
 		$newly_logged  = array();
 
 		foreach ( $by_page as $pid => $page_rows ) {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; id prepared.
-			$current_url = $wpdb->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table} WHERE id = %d", $pid ) );
+			$current_url = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT url FROM {$pages_table} WHERE id = %d", $pid ) );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			if ( ! $current_url ) {
 				continue;
@@ -7766,17 +8057,17 @@ class Opti_Behavior_Heatmap_Dashboard {
 	private function get_all_heatmap_page_ids_for_repair( $limit ) {
 		global $wpdb;
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence guard.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
 			return array();
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		}
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; limit prepared.
-		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT page_id FROM {$table} ORDER BY page_id ASC LIMIT %d", max( 1, (int) $limit ) ) );
+		$ids = Opti_Behavior_DB::db()->get_col( $wpdb->prepare( "SELECT DISTINCT page_id FROM {$table} ORDER BY page_id ASC LIMIT %d", max( 1, (int) $limit ) ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		return array_values( array_filter( array_map( 'absint', (array) $ids ) ) );
@@ -8082,7 +8373,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		$counts  = $this->compute_canonical_session_columns_for_pages( $ids );
-		$table   = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table   = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$now     = current_time( 'mysql' );
 		$updated = 0;
 
@@ -8090,7 +8381,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$c       = isset( $counts[ $pid ] ) ? $counts[ $pid ] : array( 'total' => 0, 'desktop' => 0, 'mobile' => 0 );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate column maintenance; computed ints.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			$updated += (int) $wpdb->update(
+			$updated += (int) Opti_Behavior_DB::db()->update(
 				$table,
 				array(
 					'agg_canonical_sessions'         => (int) $c['total'],
@@ -8134,7 +8425,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return array();
 		}
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$stale = gmdate( 'Y-m-d H:i:s', time() - (int) self::CANONICAL_SESSIONS_TTL );
 
 		$sql   = "SELECT DISTINCT page_id FROM {$table}
@@ -8151,7 +8442,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Read-only probe; identifiers hard-coded, values prepared.
-		$ids = $wpdb->get_col( $wpdb->prepare( $sql, $params ) );
+		$ids = Opti_Behavior_DB::db()->get_col( $wpdb->prepare( $sql, $params ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		return array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
@@ -8194,7 +8485,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$started = microtime( true );
 		$synced  = 0;
 		foreach ( array_chunk( $ids, 25 ) as $chunk ) {
-			if ( null !== $time_budget && $synced > 0 && ( microtime( true ) - $started ) >= (float) $time_budget ) {
+			// OPT-3461: the budget is checked before each packet, even the first
+			// one, and never exceeds max_execution_time - 15 s.
+			if ( $this->heatmap_sync_out_of_time( $time_budget, $started ) ) {
 				break;
 			}
 			$synced += $this->materialize_canonical_session_columns( $chunk );
@@ -8667,9 +8960,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		$repo         = new Opti_Behavior_Page_Analytics_Repository();
-		$pv_table     = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions_tbl = $wpdb->prefix . 'optibehavior_sessions';
-		$visitors_tbl = $wpdb->prefix . 'optibehavior_visitors';
+		$pv_table     = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions_tbl = Opti_Behavior_DB::table( 'sessions' );
+		$visitors_tbl = Opti_Behavior_DB::table( 'visitors' );
 
 		// Resolve the canonical content group EXACTLY as the pill does (shared
 		// helper): take the first requested page id that maps to a known content
@@ -8751,7 +9044,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			WHERE pv.page_id IN ({$page_ph}){$date_sql}{$scope_sql}
 			GROUP BY dim_value";
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...array_merge( $group, $date_prm ) ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, ...array_merge( $group, $date_prm ) ), ARRAY_A );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( ! is_array( $rows ) ) {
 			return null;
@@ -8823,7 +9116,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		$repo        = new Opti_Behavior_Page_Analytics_Repository();
-		$pages_table = $wpdb->prefix . 'optibehavior_pages';
+		$pages_table = Opti_Behavior_DB::table( 'pages' );
 
 		foreach ( $ids as $pid ) {
 			$pid = absint( $pid );
@@ -8832,7 +9125,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Prefix table; id prepared.
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT post_id, url FROM {$pages_table} WHERE id = %d", $pid ), ARRAY_A );
+			$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( "SELECT post_id, url FROM {$pages_table} WHERE id = %d", $pid ), ARRAY_A );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			if ( ! $row ) {
 				continue;
@@ -9054,9 +9347,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		$repo         = new Opti_Behavior_Page_Analytics_Repository();
-		$pv_table     = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions_tbl = $wpdb->prefix . 'optibehavior_sessions';
-		$visitors_tbl = $wpdb->prefix . 'optibehavior_visitors';
+		$pv_table     = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions_tbl = Opti_Behavior_DB::table( 'sessions' );
+		$visitors_tbl = Opti_Behavior_DB::table( 'visitors' );
 
 		$date_range = $repo->normalize_date_range( $period, $start_date, $end_date );
 		$scope      = $repo->get_traffic_scope_sql( 's', Opti_Behavior_Page_Analytics_Repository::TRAFFIC_SCOPE_HUMAN );
@@ -9095,12 +9388,12 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prefix tables + prepared placeholders; joins/where are hard-coded fragments.
-		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT pv.session_id) FROM {$pv_table} pv {$join} {$where}", ...$common_prm ) );
+		$total = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT pv.session_id) FROM {$pv_table} pv {$join} {$where}", ...$common_prm ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prefix tables + prepared placeholders; joins/where are hard-coded fragments.
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT COALESCE(NULLIF(LOWER(v.device_type),''),'unknown') AS dt, COUNT(DISTINCT pv.session_id) AS c FROM {$pv_table} pv {$join} {$where} GROUP BY dt", ...$common_prm ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( "SELECT COALESCE(NULLIF(LOWER(v.device_type),''),'unknown') AS dt, COUNT(DISTINCT pv.session_id) AS c FROM {$pv_table} pv {$join} {$where} GROUP BY dt", ...$common_prm ), ARRAY_A );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$mobile = 0;
@@ -9151,7 +9444,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return null;
 		}
 
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// SUM agg_sessions across every mapping row for the whole page_ids group
 		// (multi-variant pages) AND across any sibling rows of a single page_id
@@ -9160,7 +9453,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; placeholders bound below; agg column read.
-		$row = $wpdb->get_row(
+		$row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT COUNT(*) AS row_count, SUM(agg_sessions) AS agg_total FROM {$table} WHERE page_id IN ({$placeholders})",
 				$ids
@@ -9406,7 +9699,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return 0;
 		}
 
-		$table   = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table   = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$updated = 0;
 
 		// Repair/cleanup also invalidates the per-day index rows (spec §P1):
@@ -9419,7 +9712,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Aggregate column maintenance; identifiers hard-coded, ids prepared.
-			$result = $wpdb->query(
+			$result = Opti_Behavior_DB::db()->query(
 				$wpdb->prepare(
 					"UPDATE {$table} SET {$set_clause} WHERE page_id IN ({$placeholders}) AND agg_synced_at IS NOT NULL",
 					$chunk
@@ -9630,8 +9923,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return $empty;
 		}
 
-		$upload_dir      = wp_upload_dir();
-		$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 		$url_hash_dirs   = $this->get_heatmap_file_dirs_for_page( $page_id, $base_upload_dir );
 		if ( empty( $url_hash_dirs ) ) {
 			return $empty;
@@ -9911,12 +10203,12 @@ class Opti_Behavior_Heatmap_Dashboard {
 	 */
 	private function fetch_fast_heatmap_pages_data_rows( $unsynced_ids ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// One entry per mapping row (matches the file-source multiplicity & order).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Read of own aggregate columns; no user input in SQL.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			"SELECT page_id, agg_click_pc, agg_click_mobile, agg_break_pc, agg_break_mobile,
 				agg_att_pc, agg_att_mobile, agg_sessions_desktop, agg_sessions_mobile,
 				agg_sort_sessions, agg_last_event
@@ -10039,8 +10331,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$this->schedule_heatmap_canonical_sync( 30 );
 		}
 
-		$hp_table    = $wpdb->prefix . 'optibehavior_heatmap_pages';
-		$pages_table = $wpdb->prefix . 'optibehavior_pages';
+		$hp_table    = Opti_Behavior_DB::table( 'heatmap_pages' );
+		$pages_table = Opti_Behavior_DB::table( 'pages' );
 
 		// Same row universe as the in-memory fast path: mapping rows with data
 		// (click/move/scroll counters), aggregate-visible (agg_has_data = 1 is
@@ -10060,7 +10352,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			WHERE {$where}";
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Identifiers hard-coded from $wpdb->prefix; user input prepared.
-		$total = (int) $wpdb->get_var( empty( $params ) ? $count_sql : $wpdb->prepare( $count_sql, $params ) );
+		$total = (int) Opti_Behavior_DB::db()->get_var( empty( $params ) ? $count_sql : $wpdb->prepare( $count_sql, $params ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( 0 === $total ) {
 			return array( array(), 0 );
@@ -10088,7 +10380,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$rows_params = array_merge( $params, array( max( 1, (int) $per_page ), $offset ) );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Identifiers hard-coded; sort expr from fixed whitelist; user input prepared.
-		$results = $wpdb->get_results( $wpdb->prepare( $rows_sql, $rows_params ) );
+		$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $rows_sql, $rows_params ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$pages_data_paged = array();
@@ -10222,12 +10514,12 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return $pages_data;
 		}
 
-		$table  = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table  = Opti_Behavior_DB::table( 'heatmap_pages' );
 		$cutoff = gmdate( 'Y-m-d', strtotime( $window_start . ' -1 day' ) ) . ' 00:00:00';
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Prepared; identifiers hard-coded.
-		$candidate_ids = $wpdb->get_col(
+		$candidate_ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT DISTINCT page_id FROM {$table}
 				WHERE (click_count > 0 OR move_count > 0 OR scroll_count > 0)
@@ -10432,8 +10724,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$canonical_map = $this->get_canonical_db_device_counts( $page_ids, $start_date, $end_date );
 
 		$map             = array();
-		$upload_dir      = wp_upload_dir();
-		$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 		$target_device   = $this->normalize_heatmap_device_key( $device );
 		$start_ts        = $start_date ? strtotime( $start_date ) : null;
 		$end_ts          = $end_date ? strtotime( $end_date ) : null;
@@ -10878,7 +11169,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; placeholders built above.
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT page_id, url_hash FROM {$wpdb->prefix}optibehavior_heatmap_pages WHERE page_id IN ({$placeholders}) ORDER BY id ASC", $chunk ) );
+			$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( "SELECT page_id, url_hash FROM " . Opti_Behavior_DB::table( 'heatmap_pages' ) . " WHERE page_id IN ({$placeholders}) ORDER BY id ASC", $chunk ) );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			foreach ( (array) $rows as $row ) {
 				$pid = (int) $row->page_id;
@@ -10893,7 +11184,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; placeholders built above.
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, url FROM {$wpdb->prefix}optibehavior_pages WHERE id IN ({$placeholders})", $chunk ) );
+			$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( "SELECT id, url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id IN ({$placeholders})", $chunk ) );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			foreach ( (array) $rows as $row ) {
 				$pid = (int) $row->id;
@@ -10943,9 +11234,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		$dirs          = array();
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$mapped_hashes = $wpdb->get_col(
+		$mapped_hashes = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
-				"SELECT url_hash FROM {$wpdb->prefix}optibehavior_heatmap_pages WHERE page_id = %d ORDER BY id ASC",
+				"SELECT url_hash FROM " . Opti_Behavior_DB::table( 'heatmap_pages' ) . " WHERE page_id = %d ORDER BY id ASC",
 				$page_id
 			)
 		);
@@ -10958,9 +11249,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$url = $wpdb->get_var(
+		$url = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT url FROM {$wpdb->prefix}optibehavior_pages WHERE id = %d",
+				"SELECT url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d",
 				$page_id
 			)
 		);
@@ -11075,13 +11366,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return array();
 		}
 
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		$ph             = implode( ',', array_fill( 0, count( $forms ), '%s' ) );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		$prev_suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; all values parameterized.
-		$ids = $wpdb->get_col(
+		$ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT id FROM {$sessions_table}
 				WHERE id IN ({$ph})
@@ -11093,7 +11384,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		);
 		$wpdb->suppress_errors( $prev_suppress );
 
-		if ( ! empty( $wpdb->last_error ) ) {
+		if ( ! empty( Opti_Behavior_DB::db()->last_error ) ) {
 			return null; // REGEXP_REPLACE unavailable or similar — fall back to unrestricted.
 		}
 
@@ -11115,17 +11406,59 @@ class Opti_Behavior_Heatmap_Dashboard {
 	 * @return bool
 	 */
 	private function evidence_table_has_session_index( $table ) {
-		global $wpdb;
+		return '' !== $this->evidence_table_index_hint( $table, 'session_id' );
+	}
 
-		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
+	/**
+	 * `FORCE INDEX (...)` hint for the index that STARTS with $column on an
+	 * evidence table, or '' when the table has none (forcing a missing index
+	 * is a SQL error).
+	 *
+	 * OPT-3279: the hints used to name the single-column indexes `session_id`
+	 * and `page_id` literally, which pinned those indexes on
+	 * `optibehavior_pageviews` for ever (97 % of that table's footprint was
+	 * index). Resolving the hint from INFORMATION_SCHEMA instead means a
+	 * composite index with the same leading column (`idx_pv_session_time`,
+	 * `idx_pv_page_sess_vis`) serves the same range scan, so the redundant
+	 * single-column copies can be dropped by the schema migration, and an
+	 * install that still has them keeps working unchanged.
+	 *
+	 * @param string $table  Full table name.
+	 * @param string $column Leading column the query needs a range scan on.
+	 * @return string `FORCE INDEX (name)` or ''.
+	 */
+	private function evidence_table_index_hint( $table, $column ) {
 		if ( ! isset( $this->hm_session_index_memo[ $table ] ) ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix.
-			$rows = $wpdb->get_results( "SHOW INDEX FROM {$table} WHERE Key_name = 'session_id'" );
-		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$this->hm_session_index_memo[ $table ] = ! empty( $rows );
+			global $wpdb;
+			$map = array();
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom analytics table read from INFORMATION_SCHEMA; schema lookup, not cacheable per request.
+			$rows = Opti_Behavior_DB::db_for( $table )->get_results(
+				$wpdb->prepare(
+					'SELECT INDEX_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND SEQ_IN_INDEX = 1',
+					Opti_Behavior_DB::name_for( $table ),
+					$table
+				),
+				ARRAY_A
+			);
+			foreach ( (array) $rows as $row ) {
+				$col  = isset( $row['COLUMN_NAME'] ) ? (string) $row['COLUMN_NAME'] : '';
+				$name = isset( $row['INDEX_NAME'] ) ? (string) $row['INDEX_NAME'] : '';
+				if ( '' === $col || '' === $name || 'PRIMARY' === $name ) {
+					continue;
+				}
+				if ( ! isset( $map[ $col ] ) || $name === $col ) {
+					$map[ $col ] = $name; // An index named like the column wins (same plan, stable hint).
+				}
+			}
+			$this->hm_session_index_memo[ $table ] = $map;
 		}
 
-		return $this->hm_session_index_memo[ $table ];
+		$map = $this->hm_session_index_memo[ $table ];
+		if ( ! is_array( $map ) || ! isset( $map[ $column ] ) ) {
+			return '';
+		}
+
+		return 'FORCE INDEX (`' . str_replace( '`', '', $map[ $column ] ) . '`)';
 	}
 
 	/**
@@ -11221,8 +11554,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		if ( empty( $page_ids ) ) {
 			return;
 		}
-		$upload_dir = wp_upload_dir();
-		$tokens     = $this->collect_heatmap_file_session_tokens_for_pages( $page_ids, trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/' );
+		$tokens = $this->collect_heatmap_file_session_tokens_for_pages( $page_ids, Opti_Behavior_Storage_Location::base_dir() );
 		$this->get_allowed_heatmap_session_lookup_for_pages( $page_ids, $tokens );
 	}
 
@@ -11256,8 +11588,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		if ( null === $base_upload_dir ) {
-			$upload_dir      = wp_upload_dir();
-			$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+			$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 		}
 
 		$page_tokens = $this->collect_heatmap_file_session_tokens_for_pages( array( $memo_key ), $base_upload_dir );
@@ -11374,9 +11705,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 		}
 
-		$session_pages_table = $wpdb->prefix . 'optibehavior_session_pages';
-		$sessions_table      = $wpdb->prefix . 'optibehavior_sessions';
-		$pageviews_table     = $wpdb->prefix . 'optibehavior_pageviews';
+		$session_pages_table = Opti_Behavior_DB::table( 'session_pages' );
+		$sessions_table      = Opti_Behavior_DB::table( 'sessions' );
+		$pageviews_table     = Opti_Behavior_DB::table( 'pageviews' );
 
 		// PRODUCTION SAFETY (C2-4): the evidence GROUP BY over pageviews measured
 		// 44-54 s per statement at 2M rows during the crash-window (no covering
@@ -11407,6 +11738,38 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$spam_duration = isset( $traffic_settings['spam_duration_threshold'] ) ? max( 0, intval( $traffic_settings['spam_duration_threshold'] ) ) : 3;
 		$spam_scrolls  = isset( $traffic_settings['spam_min_scrolls_threshold'] ) ? max( 0, intval( $traffic_settings['spam_min_scrolls_threshold'] ) ) : 0;
 		$spam_clicks   = isset( $traffic_settings['spam_min_clicks_threshold'] ) ? max( 0, intval( $traffic_settings['spam_min_clicks_threshold'] ) ) : 1;
+
+		// OPT-3544: on a 3.6 GB pageviews table this evidence scan measured
+		// 15-18 min, and three screens asking for the same pages started it
+		// three times in parallel (QA load test: three MySQL processes, same
+		// SQL, 1-3 min apart). The resolved session list of a page is now kept
+		// for a few minutes and ONE process computes it: the others wait on a
+		// MySQL advisory lock and then read that copy. Switched off under CLI
+		// and cron, where tests and background passes must see live rows and
+		// must never serialize behind each other.
+		$cache_ttl  = $this->heatmap_allowlist_cache_ttl();
+		$cache_sig  = '';
+		$lock_name  = '';
+		$lock_state = '';
+		if ( $cache_ttl > 0 ) {
+			$cache_sig = md5( wp_json_encode( array( $spam_duration, $spam_scrolls, $spam_clicks, is_array( $restrict_ids ) ? $restrict_ids : null, defined( 'OPTI_BEHAVIOR_HEATMAP_VERSION' ) ? OPTI_BEHAVIOR_HEATMAP_VERSION : '' ) ) );
+			$pending   = $this->take_cached_heatmap_allowlists( $pending, $cache_sig );
+			if ( empty( $pending ) ) {
+				return;
+			}
+			if ( class_exists( 'Opti_Behavior_Heatmap_DB_Lock' ) ) {
+				$lock_name  = 'ob_hm_allow_' . substr( md5( implode( ',', $pending ) . $cache_sig ), 0, 20 );
+				$lock_state = Opti_Behavior_Heatmap_DB_Lock::acquire( $lock_name, max( 0, (int) apply_filters( 'opti_behavior_heatmap_allowlist_lock_wait', 20 ) ) );
+				if ( Opti_Behavior_Heatmap_DB_Lock::BUSY === $lock_state ) {
+					// The holder may have finished while we waited: read its copy
+					// instead of running the same scan a second time.
+					$pending = $this->take_cached_heatmap_allowlists( $pending, $cache_sig );
+					if ( empty( $pending ) ) {
+						return;
+					}
+				}
+			}
+		}
 
 		// Same URL normalization the file storage bucket key uses (Bug C identity).
 		$sp_base_expr = "LOWER(TRIM(TRAILING '/' FROM SUBSTRING_INDEX(SUBSTRING_INDEX(src.url, '#', 1), '?', 1)))";
@@ -11461,7 +11824,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// ever runs on rows that are not already covered by branch (1).
 			$matches = array( array( $match_ids, $chunk, '' ) );
 			if ( '' !== $match_base ) {
-				$matches[] = array( $match_base, $base_params, 'FORCE INDEX (page_id)' );
+				// 'page_id' = the leading column the hint needs; the index name
+				// is resolved per table (OPT-3279).
+				$matches[] = array( $match_base, $base_params, 'page_id' );
 			}
 
 			// Perf (RC1b, 2026-07-13): aggregate the evidence table FIRST in a
@@ -11492,16 +11857,18 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 
 			foreach ( $matches as $match_pair ) {
-				list( $match, $params, $index_hint ) = $match_pair;
+				list( $match, $params, $hint_column ) = $match_pair;
 
-				$sp_hint = $index_hint;
-				$pv_hint = $index_hint;
+				$sp_hint = '' !== $hint_column ? $this->evidence_table_index_hint( $session_pages_table, $hint_column ) : '';
+				$pv_hint = '' !== $hint_column ? $this->evidence_table_index_hint( $pageviews_table, $hint_column ) : '';
 				if ( '' !== $session_pred ) {
-					if ( $this->evidence_table_has_session_index( $session_pages_table ) ) {
-						$sp_hint = 'FORCE INDEX (session_id)';
+					$sp_session = $this->evidence_table_index_hint( $session_pages_table, 'session_id' );
+					$pv_session = $this->evidence_table_index_hint( $pageviews_table, 'session_id' );
+					if ( '' !== $sp_session ) {
+						$sp_hint = $sp_session;
 					}
-					if ( $this->evidence_table_has_session_index( $pageviews_table ) ) {
-						$pv_hint = 'FORCE INDEX (session_id)';
+					if ( '' !== $pv_session ) {
+						$pv_hint = $pv_session;
 					}
 				}
 				$query_params = array_merge( $params, $session_params );
@@ -11509,7 +11876,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 				// session_pages (Pro recording beacon) evidence.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; all user inputs parameterized.
-				$sp_rows = $wpdb->get_results(
+				$sp_rows = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
 						"SELECT {$exec_hint}g.session_id, g.page_id, g.base_url, g.max_scroll, g.sum_clicks,
 							(CASE WHEN s.duration > 0 THEN s.duration ELSE TIMESTAMPDIFF(SECOND, s.start_time, COALESCE(s.end_time, s.start_time)) END) AS eff_duration,
@@ -11537,7 +11904,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// events_count counter (NOT summed across groups: session-level value).
 				// Regression coverage: tests/test-heatmap-free-only-pageviews-allowlist.php.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; all user inputs parameterized.
-				$pv_rows = $wpdb->get_results(
+				$pv_rows = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
 						"SELECT {$exec_hint}g.session_id, g.page_id, g.base_url, g.max_scroll,
 							COALESCE(s.events_count, 0) AS sum_clicks,
@@ -11562,19 +11929,109 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		foreach ( $pending as $pid ) {
-			$lookup = array();
-			foreach ( array_keys( $allowed_sessions_by_page[ $pid ] ) as $session_id ) {
-				$session_id = (string) $session_id;
-				if ( '' === $session_id ) {
-					continue;
-				}
-				$clean = preg_replace( '/[^a-zA-Z0-9]/', '', $session_id );
-				$lookup[ $session_id ]          = true;
-				$lookup[ $clean ]               = true;
-				$lookup[ substr( $clean, -8 ) ] = true;
+			$session_ids                            = array_values( array_filter( array_map( 'strval', array_keys( $allowed_sessions_by_page[ $pid ] ) ) ) );
+			$this->hm_allowed_sessions_memo[ $pid ] = $this->build_heatmap_session_lookup( $session_ids );
+			if ( $cache_ttl > 0 ) {
+				$this->store_cached_heatmap_allowlist( $pid, $cache_sig, $session_ids, $cache_ttl );
 			}
-			$this->hm_allowed_sessions_memo[ $pid ] = $lookup;
 		}
+
+		if ( '' !== $lock_name && class_exists( 'Opti_Behavior_Heatmap_DB_Lock' ) ) {
+			Opti_Behavior_Heatmap_DB_Lock::release( $lock_name, $lock_state );
+		}
+	}
+
+	/**
+	 * The 3-form probe lookup of a list of session ids (full id, alphanumeric
+	 * form, last 8 characters of it — what is_heatmap_session_allowed() probes).
+	 *
+	 * @since 1.11.1
+	 * @param array $session_ids Allowed session ids.
+	 * @return array Lookup keyed by every accepted form.
+	 */
+	private function build_heatmap_session_lookup( $session_ids ) {
+		$lookup = array();
+		foreach ( (array) $session_ids as $session_id ) {
+			$session_id = (string) $session_id;
+			if ( '' === $session_id ) {
+				continue;
+			}
+			$clean = preg_replace( '/[^a-zA-Z0-9]/', '', $session_id );
+			$lookup[ $session_id ]          = true;
+			$lookup[ $clean ]               = true;
+			$lookup[ substr( $clean, -8 ) ] = true;
+		}
+
+		return $lookup;
+	}
+
+	/**
+	 * How long a resolved allow-list may be reused (OPT-3544). 0 = never, which
+	 * is the case under CLI and cron: tests and background passes must read the
+	 * live rows, and serializing identical scans there would only add waiting.
+	 *
+	 * @since 1.11.1
+	 * @return int Seconds.
+	 */
+	private function heatmap_allowlist_cache_ttl() {
+		if ( 'cli' === PHP_SAPI || ( defined( 'WP_CLI' ) && WP_CLI ) || ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) ) {
+			return 0;
+		}
+
+		return max( 0, (int) apply_filters( 'opti_behavior_heatmap_allowlist_cache_ttl', 10 * MINUTE_IN_SECONDS ) );
+	}
+
+	/**
+	 * Transient key of one page's allow-list.
+	 *
+	 * @since 1.11.1
+	 * @param int    $page_id   Page id.
+	 * @param string $cache_sig Signature of the gates and of the token restriction.
+	 * @return string
+	 */
+	private function heatmap_allowlist_cache_key( $page_id, $cache_sig ) {
+		return 'opti_behavior_hm_allow_' . substr( md5( (int) $page_id . '|' . $cache_sig ), 0, 24 );
+	}
+
+	/**
+	 * Fill the memo from the kept copies and return the pages still to scan.
+	 *
+	 * @since 1.11.1
+	 * @param array  $pending   Page ids to resolve.
+	 * @param string $cache_sig See heatmap_allowlist_cache_key().
+	 * @return array Page ids with no kept copy.
+	 */
+	private function take_cached_heatmap_allowlists( $pending, $cache_sig ) {
+		$left = array();
+		foreach ( (array) $pending as $pid ) {
+			$kept = get_transient( $this->heatmap_allowlist_cache_key( $pid, $cache_sig ) );
+			if ( is_array( $kept ) ) {
+				$this->hm_allowed_sessions_memo[ $pid ] = $this->build_heatmap_session_lookup( $kept );
+				continue;
+			}
+			$left[] = $pid;
+		}
+
+		return $left;
+	}
+
+	/**
+	 * Keep one page's allow-list for the next readers. A page with a very large
+	 * allow-list is not kept: the copy would weigh more than the scan it saves.
+	 *
+	 * @since 1.11.1
+	 * @param int    $page_id     Page id.
+	 * @param string $cache_sig   See heatmap_allowlist_cache_key().
+	 * @param array  $session_ids Allowed session ids.
+	 * @param int    $ttl         Seconds.
+	 * @return void
+	 */
+	private function store_cached_heatmap_allowlist( $page_id, $cache_sig, $session_ids, $ttl ) {
+		$cap = max( 0, (int) apply_filters( 'opti_behavior_heatmap_allowlist_cache_max_sessions', 5000 ) );
+		if ( count( (array) $session_ids ) > $cap ) {
+			return;
+		}
+		set_transient( $this->heatmap_allowlist_cache_key( $page_id, $cache_sig ), array_values( (array) $session_ids ), $ttl );
 	}
 
 	/**
@@ -11691,9 +12148,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; ids parameterized.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
-					"SELECT page_id, url FROM {$wpdb->prefix}optibehavior_heatmap_pages WHERE page_id IN ({$ph}) ORDER BY id ASC",
+					"SELECT page_id, url FROM " . Opti_Behavior_DB::table( 'heatmap_pages' ) . " WHERE page_id IN ({$ph}) ORDER BY id ASC",
 					$chunk
 				)
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -11715,9 +12172,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				$mph = implode( ',', array_fill( 0, count( $missing ), '%d' ) );
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; ids parameterized.
-				$rows = $wpdb->get_results(
+				$rows = Opti_Behavior_DB::db()->get_results(
 					$wpdb->prepare(
-						"SELECT id AS page_id, url FROM {$wpdb->prefix}optibehavior_pages WHERE id IN ({$mph})",
+						"SELECT id AS page_id, url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id IN ({$mph})",
 						$missing
 					)
 				// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -11775,9 +12232,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
-		$url = $wpdb->get_var(
+		$url = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT url FROM {$wpdb->prefix}optibehavior_heatmap_pages WHERE page_id = %d ORDER BY id ASC LIMIT 1",
+				"SELECT url FROM " . Opti_Behavior_DB::table( 'heatmap_pages' ) . " WHERE page_id = %d ORDER BY id ASC LIMIT 1",
 				$page_id
 			)
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -11785,9 +12242,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		if ( empty( $url ) ) {
-			$url = $wpdb->get_var(
+			$url = Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
-					"SELECT url FROM {$wpdb->prefix}optibehavior_pages WHERE id = %d",
+					"SELECT url FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d",
 					$page_id
 				)
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -11910,8 +12367,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 	 * @return bool
 	 */
 	private function has_heatmap_file_data_for_pages( $page_ids ) {
-		$upload_dir      = wp_upload_dir();
-		$base_upload_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		$base_upload_dir = Opti_Behavior_Storage_Location::base_dir();
 
 		foreach ( (array) $page_ids as $page_id ) {
 			$page_id = absint( $page_id );
@@ -11972,7 +12428,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 
 			// Use esc_sql() for table name to satisfy WordPress Plugin Check
-			$pv_table = esc_sql( $wpdb->prefix . 'optibehavior_pageviews' );
+			$pv_table = esc_sql( Opti_Behavior_DB::table( 'pageviews' ) );
 			$map = array();
 
 			// Process each URL individually to avoid SQL injection from dynamic WHERE clause
@@ -11980,7 +12436,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			foreach ($urls as $url) {
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				if ($start_date && $end_date) {
-					$count = $wpdb->get_var(
+					$count = Opti_Behavior_DB::db()->get_var(
 						$wpdb->prepare(
 							"SELECT COUNT(DISTINCT pv.session_id)
 							FROM " . $pv_table . " pv
@@ -11994,7 +12450,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 					);
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				} else {
-					$count = $wpdb->get_var(
+					$count = Opti_Behavior_DB::db()->get_var(
 						$wpdb->prepare(
 							"SELECT COUNT(DISTINCT pv.session_id)
 							FROM " . $pv_table . " pv
@@ -12033,7 +12489,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			COUNT(DISTINCT pv.session_id) as views,
 			COUNT(DISTINCT CASE WHEN pv.view_time >= %s THEN pv.session_id END) as recent_views,
 			COUNT(DISTINCT CASE WHEN pv.view_time BETWEEN %s AND %s THEN pv.session_id END) as previous_views
-		FROM " . $wpdb->prefix . "optibehavior_pageviews pv
+		FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
 		WHERE pv.view_time IS NOT NULL AND pv.url IS NOT NULL AND pv.url != ''
 		GROUP BY pv.url
 		ORDER BY views DESC
@@ -12043,7 +12499,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static query with prepare
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$top_pages_results = $wpdb->get_results( $wpdb->prepare(
+		$top_pages_results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			$top_pages_query, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Static query variable
 			$week_ago,
 			$two_weeks_ago,
@@ -12060,8 +12516,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 				COUNT(*) as views,
 				0 as recent_views,
 				0 as previous_views
-			FROM " . $wpdb->prefix . "optibehavior_events e
-			JOIN " . $wpdb->prefix . "optibehavior_pages p ON e.page_id2 = p.id
+			FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+			JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id
 			WHERE p.url IS NOT NULL AND p.url != ''
 			GROUP BY p.url
 			ORDER BY views DESC
@@ -12071,7 +12527,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static query
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$top_pages_results = $wpdb->get_results( $top_pages_query_fallback );
+			$top_pages_results = Opti_Behavior_DB::db()->get_results( $top_pages_query_fallback );
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		}
 
@@ -12130,8 +12586,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$device_query = "SELECT
 			v.device_type,
 			COUNT(DISTINCT s.id) as sessions
-		FROM " . $wpdb->prefix . "optibehavior_sessions s
-		LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+		FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+		LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 		WHERE v.device_type IS NOT NULL
 		GROUP BY v.device_type
 		ORDER BY sessions DESC";
@@ -12139,7 +12595,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static query, no user input
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$device_results = $wpdb->get_results($device_query);
+		$device_results = Opti_Behavior_DB::db()->get_results($device_query);
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$total_sessions = array_sum(array_column($device_results, 'sessions'));
 
@@ -12168,7 +12624,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$peak_time_query = "SELECT
 			HOUR(insert_at) as hour,
 			COUNT(*) as events
-		FROM " . $wpdb->prefix . "optibehavior_events
+		FROM " . Opti_Behavior_DB::table( 'events' ) . "
 		WHERE event IN (16, 17, 32, 33, 48, 49)
 		AND insert_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
 		GROUP BY HOUR(insert_at)
@@ -12178,7 +12634,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static query, no user input
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$peak_result = $wpdb->get_row($peak_time_query);
+		$peak_result = Opti_Behavior_DB::db()->get_row($peak_time_query);
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$peak_time = $peak_result ?
 			gmdate('g:i A', mktime($peak_result->hour, 0, 0)) : 'No data';
@@ -12188,7 +12644,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			AVG(event_count) as avg_intensity
 		FROM (
 			SELECT page_id2, COUNT(*) as event_count
-			FROM " . $wpdb->prefix . "optibehavior_events
+			FROM " . Opti_Behavior_DB::table( 'events' ) . "
 			WHERE event IN (16, 17, 32, 33, 48, 49)
 			GROUP BY page_id2
 		) as page_events";
@@ -12196,7 +12652,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static query, no user input
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$intensity_result = $wpdb->get_var($intensity_query);
+		$intensity_result = Opti_Behavior_DB::db()->get_var($intensity_query);
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$avg_intensity = $intensity_result ? round($intensity_result, 1) : 0;
 
@@ -12217,9 +12673,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$count = $wpdb->get_var(
+		$count = Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(DISTINCT page_id2)
-			FROM " . $wpdb->prefix . "optibehavior_events
+			FROM " . Opti_Behavior_DB::table( 'events' ) . "
 			WHERE event IN (16, 17, 32, 33, 48, 49)"
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		);
@@ -12878,7 +13334,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -12887,8 +13343,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE CONCAT(v.screen_width, 'x', v.screen_height)
 					END AS resolution,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . "
 				GROUP BY resolution
 				ORDER BY count DESC",
@@ -12974,7 +13430,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -12983,8 +13439,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE CONCAT(v.screen_width, 'x', v.screen_height)
 					END AS resolution,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 				GROUP BY resolution
 				ORDER BY count DESC",
@@ -13150,8 +13606,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 		}
 
-		$recordings_table = $wpdb->prefix . 'optibehavior_recordings';
-		$sessions_table   = $wpdb->prefix . 'optibehavior_sessions';
+		$recordings_table = Opti_Behavior_DB::table( 'recordings' );
+		$sessions_table   = Opti_Behavior_DB::table( 'sessions' );
 
 		if ( ! $this->dashboard_table_exists( $recordings_table ) || ! $this->dashboard_table_exists( $sessions_table ) ) {
 			return false;
@@ -13159,7 +13615,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		// The recordings spam filter depends on scroll events table when enabled.
 		if ( $this->is_spam_excluded() ) {
-			$events_table = $wpdb->prefix . 'optibehavior_events';
+			$events_table = Opti_Behavior_DB::table( 'events' );
 			if ( ! $this->dashboard_table_exists( $events_table ) ) {
 				return false;
 			}
@@ -13179,7 +13635,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Lightweight existence check for dashboard query routing.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		$table_exists = Opti_Behavior_DB::db_for( $table_name )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		return $table_exists === $table_name;
 	}
@@ -13236,7 +13692,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		return array(
 			'join'   => " LEFT JOIN (
 					SELECT session_id, COUNT(*) AS scroll_count
-					FROM {$wpdb->prefix}optibehavior_events
+					FROM " . Opti_Behavior_DB::table( 'events' ) . "
 					WHERE event IN (32,33)
 					GROUP BY session_id
 				) {$scroll_alias} ON {$recording_alias}.session_id = {$scroll_alias}.session_id",
@@ -13266,8 +13722,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return $counts_cache[ $cache_key ];
 		}
 
-		$recordings_table = $wpdb->prefix . 'optibehavior_recordings';
-		$sessions_table   = $wpdb->prefix . 'optibehavior_sessions';
+		$recordings_table = Opti_Behavior_DB::table( 'recordings' );
+		$sessions_table   = Opti_Behavior_DB::table( 'sessions' );
 		$params           = array( $start_date, $end_date );
 		$spam_join        = '';
 		$spam_where       = '';
@@ -13306,7 +13762,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Dashboard KPI aggregate query.
-		$row = $wpdb->get_row( $query, ARRAY_A );
+		$row = Opti_Behavior_DB::db()->get_row( $query, ARRAY_A );
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$counts = array(
@@ -13354,8 +13810,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return false;
 		}
 
-		$recordings_table = $wpdb->prefix . 'optibehavior_recordings';
-		$sessions_table   = $wpdb->prefix . 'optibehavior_sessions';
+		$recordings_table = Opti_Behavior_DB::table( 'recordings' );
+		$sessions_table   = Opti_Behavior_DB::table( 'sessions' );
 		$params           = array( $start_date, $end_date );
 		$spam_join        = '';
 		$spam_where       = '';
@@ -13396,7 +13852,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Dashboard history aggregate for recordings scope parity.
-		$rows = $wpdb->get_results( $query, ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $query, ARRAY_A );
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$visitors_by_date = array();
@@ -13445,9 +13901,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$filter_sql  = $this->build_advanced_filters_sql( $filters );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-			return intval( $wpdb->get_var( $wpdb->prepare(
-				"SELECT COUNT(*) FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+			return intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+				"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'],
 				array_merge( array( $start_date, $end_date ), $filter_sql['params'] )
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -13470,9 +13926,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$live = intval( $wpdb->get_var( $wpdb->prepare(
+		$live = intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			"SELECT COUNT(*) FROM " . $wpdb->prefix . "optibehavior_sessions s WHERE s.start_time BETWEEN %s AND %s" . $spam_clause,
+			"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s WHERE s.start_time BETWEEN %s AND %s" . $spam_clause,
 			$start_date,
 			$end_date
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -13499,9 +13955,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$spam_clause = $this->get_spam_exclusion_clause( 's' );
 			$filter_sql  = $this->build_advanced_filters_sql( $filters );
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix, filter SQL from the shared builder, values bound via prepare().
-			return intval( $wpdb->get_var( $wpdb->prepare(
-				"SELECT COUNT(DISTINCT NULLIF(s.visitor_id, '')) FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+			return intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+				"SELECT COUNT(DISTINCT NULLIF(s.visitor_id, '')) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'],
 				array_merge( array( $start_date, $end_date ), $filter_sql['params'] )
 			) ) );
@@ -13525,8 +13981,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 		 */
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		$spam_clause = $this->get_spam_exclusion_clause( 's' );
-		$live        = intval( $wpdb->get_var( $wpdb->prepare(
-			"SELECT COUNT(DISTINCT NULLIF(s.visitor_id, '')) FROM " . $wpdb->prefix . "optibehavior_sessions s WHERE s.start_time BETWEEN %s AND %s" . $spam_clause,
+		$live        = intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
+			"SELECT COUNT(DISTINCT NULLIF(s.visitor_id, '')) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s WHERE s.start_time BETWEEN %s AND %s" . $spam_clause,
 			$start_date,
 			$end_date
 		) ) );
@@ -13725,11 +14181,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// The LIKE patterns of the bucket SQL carry "%": escape them for prepare().
 		$bucket_sql = str_replace( '%', '%%', $bucket_sql );
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.PreparedSQLPlaceholders.LikeWildcardsInQuery,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix, bucket SQL from the internal switch above (never user input), values bound via $wpdb->prepare(); the widget result that carries these counts is cached.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				'SELECT ' . $bucket_sql . ' AS bucket, COUNT(DISTINCT s.id) AS count
-				FROM ' . $wpdb->prefix . 'optibehavior_sessions s
-				LEFT JOIN ' . $wpdb->prefix . 'optibehavior_visitors v ON s.visitor_id = v.id
+				FROM ' . Opti_Behavior_DB::table( 'sessions' ) . ' s
+				LEFT JOIN ' . Opti_Behavior_DB::table( 'visitors' ) . ' v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s' . $spam_clause . $filter_sql['where'] . '
 				GROUP BY bucket',
 				$params
@@ -13870,10 +14326,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return null;
 		}
 
-		$daily_stats_table = $wpdb->prefix . 'optibehavior_daily_stats';
+		$daily_stats_table = Opti_Behavior_DB::table( 'daily_stats' );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate availability check.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $daily_stats_table ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $daily_stats_table ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( ! $table_exists ) {
 			return null;
@@ -13881,7 +14337,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics aggregate query; table name from $wpdb->prefix.
-		$row = $wpdb->get_row(
+		$row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT COUNT(*) AS row_count,
 					COALESCE(SUM(sessions), 0) AS sessions,
@@ -13927,10 +14383,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return array();
 		}
 
-		$daily_stats_table = $wpdb->prefix . 'optibehavior_daily_stats';
+		$daily_stats_table = Opti_Behavior_DB::table( 'daily_stats' );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate availability check.
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $daily_stats_table ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $daily_stats_table ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( ! $table_exists ) {
 			return array();
@@ -13938,7 +14394,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Analytics aggregate query; table name from $wpdb->prefix.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT stat_date, sessions, visitors, pageviews
 				FROM {$daily_stats_table} WHERE stat_date BETWEEN %s AND %s",
@@ -13991,9 +14447,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		 */
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$pageviews = intval( $wpdb->get_var( $wpdb->prepare(
+		$pageviews = intval( Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT COALESCE(SUM(CASE WHEN COALESCE(s.page_views, 0) > 0 THEN s.page_views ELSE 1 END), 0)
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 			WHERE s.start_time BETWEEN %s AND %s" . $spam_clause,
 			$start_date,
 			$end_date
@@ -14028,7 +14484,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// start_time range is required (covered by idx_dash_bounce).
 		$spam_clause = $this->get_spam_exclusion_clause( 's' );
 		$filter_sql  = $this->build_advanced_filters_sql( $filters );
-		$join_v      = ! empty( $filters ) ? ( "LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id" ) : '';
+		$join_v      = ! empty( $filters ) ? ( "LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id" ) : '';
 		// When spam is excluded, scope BOTH numerator and denominator to finalized
 		// sessions only (see get_finalized_sessions_condition()): sessions still
 		// inside the spam-verdict grace window would otherwise count as human
@@ -14038,11 +14494,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$row = $wpdb->get_row( $wpdb->prepare(
+		$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			"SELECT SUM(CASE WHEN " . $finalized . " THEN 1 ELSE 0 END) AS total_sessions,
 				SUM(CASE WHEN s.is_bounce = 1 AND " . $finalized . " THEN 1 ELSE 0 END) AS bounce_sessions
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 			" . $join_v . "
 			WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'],
 			array_merge( array( $start_date, $end_date ), $filter_sql['params'] )
@@ -14100,14 +14556,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$row = $wpdb->get_row( $wpdb->prepare(
+		$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			"SELECT
 				SUM(CASE WHEN s.start_time BETWEEN %s AND %s AND " . $finalized . " THEN 1 ELSE 0 END) AS cur_total,
 				SUM(CASE WHEN s.start_time BETWEEN %s AND %s AND s.is_bounce = 1 AND " . $finalized . " THEN 1 ELSE 0 END) AS cur_bounce,
 				SUM(CASE WHEN s.start_time BETWEEN %s AND %s AND " . $finalized . " THEN 1 ELSE 0 END) AS prev_total,
 				SUM(CASE WHEN s.start_time BETWEEN %s AND %s AND s.is_bounce = 1 AND " . $finalized . " THEN 1 ELSE 0 END) AS prev_bounce
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 			WHERE s.start_time BETWEEN %s AND %s" . $spam_clause,
 			$cur_start, $cur_end,
 			$cur_start, $cur_end,
@@ -14157,10 +14613,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$filter_sql  = $this->build_advanced_filters_sql( $filters );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-			$avg_duration = $wpdb->get_var( $wpdb->prepare(
+			$avg_duration = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 				"SELECT AVG(" . opti_behavior_capped_seconds_sql( 'duration', 'session' ) . ") FROM (
-					SELECT s.duration FROM " . $wpdb->prefix . "optibehavior_sessions s
-					LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+					SELECT s.duration FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+					LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 					WHERE s.start_time BETWEEN %s AND %s AND s.duration > 0" . $spam_clause . $filter_sql['where'] . "
 					LIMIT 10000
 				) sampled",
@@ -14183,11 +14639,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$use_rollup = false;
 
 		// Try to use pre-aggregated daily_stats for performance
-		$daily_stats_table = $wpdb->prefix . 'optibehavior_daily_stats';
+		$daily_stats_table = Opti_Behavior_DB::table( 'daily_stats' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $daily_stats_table ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $daily_stats_table ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( $use_rollup && $table_exists && ! $this->is_spam_excluded() ) {
 			$start_d = substr( $start_date, 0, 10 );
@@ -14196,7 +14652,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$stats = $wpdb->get_row( $wpdb->prepare(
+			$stats = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 				"SELECT SUM(total_duration) as total_duration, SUM(sessions) as sessions
 				FROM " . $daily_stats_table . " WHERE stat_date BETWEEN %s AND %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				$start_d,
@@ -14214,9 +14670,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$avg_duration = $wpdb->get_var( $wpdb->prepare(
+		$avg_duration = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
 			"SELECT AVG(" . opti_behavior_capped_seconds_sql( 'duration', 'session' ) . ") FROM (
-				SELECT s.duration FROM " . $wpdb->prefix . "optibehavior_sessions s
+				SELECT s.duration FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				WHERE s.start_time BETWEEN %s AND %s AND s.duration > 0" . $spam_clause . "
 				LIMIT 10000
 			) sampled",
@@ -14243,11 +14699,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 				$filter_sql  = $this->build_advanced_filters_sql( $filters );
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
-				$raw = $wpdb->get_row( $wpdb->prepare(
+				$raw = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 					"SELECT COALESCE(SUM(scroll_depth), 0) AS total, COUNT(*) AS cnt FROM (
-						SELECT pv.scroll_depth FROM " . $wpdb->prefix . "optibehavior_pageviews pv
-						INNER JOIN " . $wpdb->prefix . "optibehavior_sessions s ON pv.session_id = s.id
-						LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+						SELECT pv.scroll_depth FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+						INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON pv.session_id = s.id
+						LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 						WHERE pv.view_time BETWEEN %s AND %s AND pv.scroll_depth > 0" . $spam_clause . $filter_sql['where'] . "
 						LIMIT 10000
 					) sampled",
@@ -14265,10 +14721,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 				// Regression marker: AND pv.scroll_depth > 0 AND s.traffic_type IN.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-				$raw = $wpdb->get_row( $wpdb->prepare(
+				$raw = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 					"SELECT COALESCE(SUM(scroll_depth), 0) AS total, COUNT(*) AS cnt FROM (
-						SELECT pv.scroll_depth FROM " . $wpdb->prefix . "optibehavior_pageviews pv
-						INNER JOIN " . $wpdb->prefix . "optibehavior_sessions s ON pv.session_id = s.id
+						SELECT pv.scroll_depth FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+						INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON pv.session_id = s.id
 						WHERE pv.view_time BETWEEN %s AND %s AND pv.scroll_depth > 0" . $spam_clause . "
 						LIMIT 10000
 					) sampled",
@@ -14282,9 +14738,9 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$raw = $wpdb->get_row( $wpdb->prepare(
+			$raw = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 				"SELECT COALESCE(SUM(scroll_depth), 0) AS total, COUNT(*) AS cnt FROM (
-					SELECT scroll_depth FROM " . $wpdb->prefix . "optibehavior_pageviews WHERE view_time BETWEEN %s AND %s AND scroll_depth > 0 LIMIT 10000
+					SELECT scroll_depth FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " WHERE view_time BETWEEN %s AND %s AND scroll_depth > 0 LIMIT 10000
 				) sampled",
 				$start_date,
 				$end_date
@@ -14422,8 +14878,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 		}
 
 		if ( $this->should_use_recorded_dashboard_scope() ) {
-			$recordings_table = $wpdb->prefix . 'optibehavior_recordings';
-			$sessions_table   = $wpdb->prefix . 'optibehavior_sessions';
+			$recordings_table = Opti_Behavior_DB::table( 'recordings' );
+			$sessions_table   = Opti_Behavior_DB::table( 'sessions' );
 			$params           = array( $start_date, $end_date );
 			$spam_join        = '';
 			$spam_where       = '';
@@ -14439,7 +14895,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics source query using plugin tables.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT recorded_sessions.d,
 						COUNT(*) AS sessions,
@@ -14468,13 +14924,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$spam_clause = $this->get_spam_exclusion_clause( 's' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics source query using plugin tables.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT DATE(s.start_time) AS d,
 						COUNT(*) AS sessions,
 						COUNT(DISTINCT NULLIF(s.visitor_id, '')) AS visitors,
 						COALESCE(SUM(CASE WHEN COALESCE(s.page_views, 0) > 0 THEN s.page_views ELSE 1 END), 0) AS pageviews
-					FROM " . $wpdb->prefix . "optibehavior_sessions s
+					FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 					WHERE s.start_time BETWEEN %s AND %s{$spam_clause}
 					GROUP BY DATE(s.start_time)
 					ORDER BY d ASC",
@@ -14566,14 +15022,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics source query using plugin tables.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT DATE(s.start_time) AS d,
 					COUNT(*) AS sessions,
 					COUNT(DISTINCT NULLIF(s.visitor_id, '')) AS visitors,
 					COALESCE(SUM(CASE WHEN COALESCE(s.page_views, 0) > 0 THEN s.page_views ELSE 1 END), 0) AS pageviews
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 				GROUP BY DATE(s.start_time)
 				ORDER BY d ASC",
@@ -14627,7 +15083,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -14639,8 +15095,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE 'Unknown'
 					END AS device_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . "
 				GROUP BY device_name",
 				$start_date,
@@ -14721,7 +15177,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -14733,8 +15189,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE 'Unknown'
 					END AS device_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 				GROUP BY device_name",
 				$params
@@ -14841,8 +15297,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 		global $wpdb;
 
 		$join = $exclude_spam
-			? 'INNER JOIN ' . $wpdb->prefix . 'optibehavior_sessions sess ON pv.session_id = sess.id'
-			: 'LEFT JOIN ' . $wpdb->prefix . 'optibehavior_sessions sess ON pv.session_id = sess.id';
+			? 'INNER JOIN ' . Opti_Behavior_DB::table( 'sessions' ) . ' sess ON pv.session_id = sess.id'
+			: 'LEFT JOIN ' . Opti_Behavior_DB::table( 'sessions' ) . ' sess ON pv.session_id = sess.id';
 
 		// Views written with a page id that has no registry row (OPT-2683): the
 		// Top Pages row of such a page falls back to pv.url
@@ -14855,7 +15311,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$url_join  = '';
 		$url_where = '';
 		if ( '' !== (string) $url_placeholders ) {
-			$url_join  = ' LEFT JOIN ' . $wpdb->prefix . 'optibehavior_pages reg ON pv.page_id = reg.id';
+			$url_join  = ' LEFT JOIN ' . Opti_Behavior_DB::table( 'pages' ) . ' reg ON pv.page_id = reg.id';
 			$url_where = ' OR ( reg.id IS NULL AND pv.url IN ( ' . $url_placeholders . ' ) )';
 		}
 
@@ -14877,7 +15333,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 		}
 
-		return "SELECT pv.page_id, COUNT(*) AS n,
+		// OPT-3393: the correlated sub-query below is the heaviest read of the
+		// Traffic screen on a big site; it carries the same SQL budget as the
+		// other Top Pages queries so it can never hold the PHP process to death.
+		return "SELECT " . $this->dashboard_sql_budget_hint( 'top_pages_avg_time' ) . "pv.page_id, COUNT(*) AS n,
 				AVG(
 					CASE
 						WHEN pv.time_on_page > 0 THEN pv.time_on_page
@@ -14885,7 +15344,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 							COALESCE(
 								(
 									SELECT MIN(pv_next.view_time)
-									FROM " . $wpdb->prefix . "optibehavior_pageviews pv_next
+									FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv_next
 									WHERE pv_next.session_id = pv.session_id
 									AND pv_next.session_id <> ''
 									AND pv_next.view_time > pv.view_time
@@ -14895,7 +15354,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 						)))
 					END
 				) AS avg_time
-				FROM " . $wpdb->prefix . "optibehavior_pageviews pv
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
 				" . $join . $url_join . "
 				WHERE pv.view_time BETWEEN %s AND %s
 				AND ( pv.page_id IN ( " . $placeholders . " )" . $url_where . " )" . $spam_clause . "
@@ -15105,12 +15564,12 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		$params = array_merge( $params, array( $start_date, $end_date ), array_keys( $ids ) );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix, join / spam clause built internally, every value bound via $wpdb->prepare(); result cached with the Top Pages widget.
-		$counts = $wpdb->get_results(
+		$counts = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				'SELECT CASE pv.page_id ' . implode( ' ', $case ) . ' END AS row_index,
 					COUNT(DISTINCT NULLIF(pv.session_id, \'\')) AS sessions,
 					COUNT(DISTINCT NULLIF(sess.visitor_id, \'\')) AS visitors
-				FROM ' . $wpdb->prefix . 'optibehavior_pageviews pv
+				FROM ' . Opti_Behavior_DB::table( 'pageviews' ) . ' pv
 				' . $join . '
 				WHERE pv.view_time BETWEEN %s AND %s
 				AND pv.page_id IN ( ' . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ' )' . $where . '
@@ -15165,10 +15624,23 @@ class Opti_Behavior_Heatmap_Dashboard {
 			return $cached;
 		}
 
+		// OPT-3393: a previous run of this exact period was stopped by the SQL
+		// budget (big site, this query reads millions of pageview rows). Serve
+		// the last figures it managed to compute instead of starting the same
+		// hopeless query on every reload and in every open tab.
+		if ( $this->dashboard_widget_in_cooldown( $cache_key ) ) {
+			$last_good = $this->get_dashboard_widget_last_good( $cache_key );
+			if ( false !== $last_good ) {
+				return $last_good;
+			}
+		}
+
+		$budget_hint = $this->dashboard_sql_budget_hint( 'top_pages' );
+
 		// One session universe for both spam modes (OPT-568): pageviews always
 		// joined to their session, the spam clause only narrows it. Before, the
 		// "Including spam" path counted every pageview row, sessions or not.
-		$spam_join_pageviews  = "INNER JOIN " . $wpdb->prefix . "optibehavior_sessions sess ON pv.session_id = sess.id";
+		$spam_join_pageviews  = "INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " sess ON pv.session_id = sess.id";
 		$spam_where_pageviews = $exclude_spam ? $this->get_spam_exclusion_clause( 'sess' ) : '';
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
@@ -15176,17 +15648,17 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// 500 page rows are read so URL variants of one page (?utm_…, ?fbclid…)
 		// can be merged into one row before the top 30 is cut (OPT-568).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
-				"SELECT
+				"SELECT " . $budget_hint . "
 					COALESCE(NULLIF(p.id, 0), NULLIF(pv.page_id, 0), 0) AS page_id,
 					COALESCE(NULLIF(p.url, ''), NULLIF(pv.url, ''), '') AS url,
 					COALESCE(NULLIF(p.title, ''), NULLIF(pv.title, ''), '') AS title,
 					COUNT(*) AS pageviews,
 					COUNT(DISTINCT NULLIF(pv.session_id, '')) AS sessions,
 					COUNT(DISTINCT NULLIF(sess.visitor_id, '')) AS visitors
-				FROM " . $wpdb->prefix . "optibehavior_pageviews pv
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_pages p ON pv.page_id = p.id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+				LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON pv.page_id = p.id
 				" . $spam_join_pageviews . "
 				WHERE pv.view_time BETWEEN %s AND %s" . $spam_where_pageviews . "
 				GROUP BY page_id, url, title
@@ -15198,6 +15670,16 @@ class Opti_Behavior_Heatmap_Dashboard {
 			ARRAY_A
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		);
+		// OPT-3393: the server stopped the query at the budget. Answer with the
+		// last complete figures (or nothing) instead of letting the caller build
+		// a wrong "no page" answer, and hold the next runs for a few minutes.
+		if ( $this->dashboard_sql_budget_exceeded() ) {
+			$this->start_dashboard_widget_cooldown( $cache_key, 'top_pages' );
+			$last_good = $this->get_dashboard_widget_last_good( $cache_key );
+
+			return false !== $last_good ? $last_good : array();
+		}
+
 		$results = array_slice( $this->merge_top_pages_rows( (array) $results ), 0, 30 );
 		$results = $this->recount_top_pages_visits( $results, $start_date, $end_date, $spam_join_pageviews, $spam_where_pageviews );
 
@@ -15229,10 +15711,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$prev_params = array_merge( $prev_params, $page_ids );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-			$prev_rows = $wpdb->get_results(
+			$prev_rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
-					"SELECT pv.page_id, COUNT(*) AS previous_pageviews
-					FROM " . $wpdb->prefix . "optibehavior_pageviews pv
+					"SELECT " . $budget_hint . "pv.page_id, COUNT(*) AS previous_pageviews
+					FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
 					" . $spam_join_pageviews . "
 					WHERE pv.view_time BETWEEN %s AND %s
 					AND pv.page_id IN ( " . $placeholders . " )" . $spam_where_pageviews . "
@@ -15249,7 +15731,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$event_spam_join  = '';
 			$event_spam_where = '';
 			if ( $exclude_spam ) {
-				$event_spam_join  = "INNER JOIN " . $wpdb->prefix . "optibehavior_sessions sess ON e.session_id = sess.id";
+				$event_spam_join  = "INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " sess ON e.session_id = sess.id";
 				$event_spam_where = $this->get_spam_exclusion_clause( 'sess' );
 			}
 
@@ -15257,10 +15739,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$click_current_params = array_merge( $click_current_params, $page_ids );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-			$click_rows = $wpdb->get_results(
+			$click_rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
-					"SELECT COALESCE(e.page_id2, e.page_id) AS page_id, COUNT(*) AS clicks
-					FROM " . $wpdb->prefix . "optibehavior_events e
+					"SELECT " . $budget_hint . "COALESCE(e.page_id2, e.page_id) AS page_id, COUNT(*) AS clicks
+					FROM " . Opti_Behavior_DB::table( 'events' ) . " e
 					" . $event_spam_join . "
 					WHERE e.insert_at BETWEEN %s AND %s
 					AND e.event IN (16,17)
@@ -15285,10 +15767,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$click_prev_params = array_merge( $click_prev_params, $page_ids );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-			$click_prev_rows = $wpdb->get_results(
+			$click_prev_rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
-					"SELECT COALESCE(e.page_id2, e.page_id) AS page_id, COUNT(*) AS clicks
-					FROM " . $wpdb->prefix . "optibehavior_events e
+					"SELECT " . $budget_hint . "COALESCE(e.page_id2, e.page_id) AS page_id, COUNT(*) AS clicks
+					FROM " . Opti_Behavior_DB::table( 'events' ) . " e
 					" . $event_spam_join . "
 					WHERE e.insert_at BETWEEN %s AND %s
 					AND e.event IN (16,17)
@@ -15485,6 +15967,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 			);
 		}
 
+		// OPT-3393: keep this complete answer 24 h beside the cache. When a later
+		// run is stopped by the SQL budget the widget shows these figures instead
+		// of an empty table.
+		$this->set_dashboard_widget_last_good( $cache_key, $data );
+
 		// Never freeze an empty result (Bug #4): that's the state most likely to
 		// change on the very next pageview.
 		return $this->set_dashboard_widget_cached_data( $cache_key, $data, empty( $data ), $start_date, $end_date, 'top_pages' );
@@ -15512,13 +15999,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 		$spam_clause  = $this->get_spam_exclusion_clause( 's' );
 		$filter_sql   = $this->build_advanced_filters_sql( $filters );
-		$session_join = "INNER JOIN " . $wpdb->prefix . "optibehavior_sessions s ON pv.session_id = s.id
-					LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id";
+		$session_join = "INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON pv.session_id = s.id
+					LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id";
 		$session_where = " AND s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'];
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					COALESCE(NULLIF(p.id, 0), NULLIF(pv.page_id, 0), 0) AS page_id,
@@ -15534,7 +16021,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 								COALESCE(
 									(
 										SELECT MIN(pv_next.view_time)
-										FROM " . $wpdb->prefix . "optibehavior_pageviews pv_next
+										FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv_next
 										WHERE pv_next.session_id = pv.session_id
 										AND pv_next.session_id <> ''
 										AND pv_next.view_time > pv.view_time
@@ -15544,8 +16031,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 							)))
 						END
 					) AS avg_time
-				FROM " . $wpdb->prefix . "optibehavior_pageviews pv
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_pages p ON pv.page_id = p.id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+				LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON pv.page_id = p.id
 				" . $session_join . "
 				WHERE pv.view_time BETWEEN %s AND %s" . $session_where . "
 				GROUP BY page_id, url, title
@@ -15565,10 +16052,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-		$total_pageviews_period = (int) $wpdb->get_var(
+		$total_pageviews_period = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM " . $wpdb->prefix . "optibehavior_pageviews pv
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
 				" . $session_join . "
 				WHERE pv.view_time BETWEEN %s AND %s" . $session_where,
 				array_merge( array( $start_date, $end_date, $start_date, $end_date ), $filter_sql['params'] )
@@ -15641,7 +16128,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -15653,8 +16140,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE COALESCE(NULLIF(TRIM(v.country_name), ''), UPPER(TRIM(v.country)))
 					END AS country_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . "
 				GROUP BY country_code, country_name
 				ORDER BY count DESC",
@@ -15817,7 +16304,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -15829,8 +16316,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE COALESCE(NULLIF(TRIM(v.country_name), ''), UPPER(TRIM(v.country)))
 					END AS country_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 				GROUP BY country_code, country_name
 				ORDER BY count DESC",
@@ -15923,7 +16410,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -15932,8 +16419,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE TRIM(v.browser)
 					END AS browser_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . "
 				GROUP BY browser_name
 				ORDER BY count DESC",
@@ -16017,7 +16504,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -16026,8 +16513,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 						ELSE TRIM(v.browser)
 					END AS browser_name,
 					COUNT(DISTINCT s.id) AS count
-				FROM " . $wpdb->prefix . "optibehavior_sessions s
-				LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 				GROUP BY browser_name
 				ORDER BY count DESC",
@@ -16183,16 +16670,16 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$filter_sql  = ! empty( $filters ) ? $this->build_advanced_filters_sql( $filters ) : array( 'where' => '', 'params' => array() );
 		$params      = array_merge( array( $start_date, $end_date ), $filter_sql['params'] );
 		// The advanced filters may read visitor columns; the unfiltered query never did.
-		$join        = ! empty( $filters ) ? ' LEFT JOIN ' . $wpdb->prefix . 'optibehavior_visitors v ON s.visitor_id = v.id' : '';
+		$join        = ! empty( $filters ) ? ' LEFT JOIN ' . Opti_Behavior_DB::table( 'visitors' ) . ' v ON s.visitor_id = v.id' : '';
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
 		// Pull sessions in the range. We fetch referrer, entry_page (for UTM/click ids), and basic counts.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$rows = $wpdb->get_results( $wpdb->prepare(
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT s.referrer AS raw_ref, s.utm_source AS raw_utm, s.utm_medium AS raw_med, s.entry_page AS entry_url, COUNT(DISTINCT s.id) AS cnt
-			 FROM " . $wpdb->prefix . "optibehavior_sessions s" . $join . "
+			 FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s" . $join . "
 			 WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 			 GROUP BY s.referrer, s.utm_source, s.utm_medium, s.entry_page
 			 ORDER BY cnt DESC
@@ -16586,7 +17073,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.LikeWildcardsInQuery -- Static LIKE patterns with no user input
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results( $wpdb->prepare(
+		$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT
 				CASE
 					WHEN v.os IS NULL OR TRIM(v.os) = '' THEN 'Unknown'
@@ -16600,8 +17087,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 					ELSE TRIM(v.os)
 				END AS os,
 				COUNT(DISTINCT s.id) AS count
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
-			LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+			LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 			WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . "
 			GROUP BY os
 			ORDER BY count DESC
@@ -16676,7 +17163,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.LikeWildcardsInQuery -- Static LIKE patterns with no user input
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Dashboard dimension aggregation.
-		$results = $wpdb->get_results( $wpdb->prepare(
+		$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT
 				CASE
 					WHEN v.os IS NULL OR TRIM(v.os) = '' THEN 'Unknown'
@@ -16690,8 +17177,8 @@ class Opti_Behavior_Heatmap_Dashboard {
 					ELSE TRIM(v.os)
 				END AS os,
 				COUNT(DISTINCT s.id) AS count
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
-			LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+			LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 			WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
 			GROUP BY os
 			ORDER BY count DESC
@@ -16792,15 +17279,15 @@ class Opti_Behavior_Heatmap_Dashboard {
 		if ( $this->supports_window_functions() ) {
 			$ls_sql          = "SELECT s.id as session_id, s.visitor_id, s.entry_page, s.start_time, s.end_time, s.ip,
 					ROW_NUMBER() OVER (PARTITION BY s.visitor_id ORDER BY COALESCE(s.end_time, s.start_time) DESC) as rn
-				FROM {$wpdb->prefix}optibehavior_sessions s
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				WHERE {$window_ls}{$spam_clause}";
 			$ls_placeholders = 2;
 		} else {
 			$ls_sql          = "SELECT s.id as session_id, s.visitor_id, s.entry_page, s.start_time, s.end_time, s.ip, 1 as rn
-				FROM {$wpdb->prefix}optibehavior_sessions s
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				INNER JOIN (
 					SELECT s.visitor_id, MAX(COALESCE(s.end_time, s.start_time)) as last_activity
-					FROM {$wpdb->prefix}optibehavior_sessions s
+					FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 					WHERE {$window_ls}{$spam_clause}
 					GROUP BY s.visitor_id
 				) lv ON lv.visitor_id = s.visitor_id AND COALESCE(s.end_time, s.start_time) = lv.last_activity
@@ -16810,7 +17297,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// + 2 for the latest-pageview subquery window below.
 		$cutoff_args = array_fill( 0, $ls_placeholders + 2, $cutoff );
 
-		$results = $wpdb->get_results( $wpdb->prepare(
+		$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT
 				ls.session_id,
 				ls.visitor_id,
@@ -16825,14 +17312,14 @@ class Opti_Behavior_Heatmap_Dashboard {
 				COALESCE(latest_pv.title, p.title, 'Unknown Page') as page_title,
 				COALESCE(ls.end_time, ls.start_time) as last_activity
 			FROM ( " . $ls_sql . " ) ls
-			LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON ls.visitor_id = v.id
-			LEFT JOIN " . $wpdb->prefix . "optibehavior_pages p ON p.id = (
-				SELECT MIN(p2.id) FROM " . $wpdb->prefix . "optibehavior_pages p2
+			LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON ls.visitor_id = v.id
+			LEFT JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON p.id = (
+				SELECT MIN(p2.id) FROM " . Opti_Behavior_DB::table( 'pages' ) . " p2
 				WHERE p2.url = ls.entry_page OR p2.url2 = ls.entry_page
 			)
 			LEFT JOIN (
 				SELECT pv1.session_id, pv1.url, pv1.title
-				FROM " . $wpdb->prefix . "optibehavior_pageviews pv1
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv1
 				INNER JOIN (
 					-- PERF: only compute the latest pageview for sessions active in the
 					-- cutoff window. Restricting the GROUP BY to the recent-session set
@@ -16841,13 +17328,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 					-- Result is identical because latest_pv is only LEFT JOINed onto
 					-- ls.session_id, which is itself the recent set.
 					SELECT pv.session_id, MAX(pv.view_time) as max_view_time
-					FROM " . $wpdb->prefix . "optibehavior_pageviews pv
-					INNER JOIN " . $wpdb->prefix . "optibehavior_sessions rs
+					FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+					INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " rs
 						ON rs.id = pv.session_id AND (rs.end_time > %s OR (rs.end_time IS NULL AND rs.start_time > %s))
 					GROUP BY pv.session_id
 				) pv2 ON pv1.session_id = pv2.session_id AND pv1.view_time = pv2.max_view_time
 				WHERE pv1.id = (
-					SELECT MAX(pv3.id) FROM " . $wpdb->prefix . "optibehavior_pageviews pv3
+					SELECT MAX(pv3.id) FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv3
 					WHERE pv3.session_id = pv1.session_id AND pv3.view_time = pv2.max_view_time
 				)
 			) latest_pv ON ls.session_id = latest_pv.session_id
@@ -17001,15 +17488,15 @@ class Opti_Behavior_Heatmap_Dashboard {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$results = $wpdb->get_results( $wpdb->prepare(
+		$results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT
 				s.id,
 				s.start_time,
 				s.entry_page,
 				v.device_type,
 				v.country_name
-			FROM " . $wpdb->prefix . "optibehavior_sessions s
-			LEFT JOIN " . $wpdb->prefix . "optibehavior_visitors v ON s.visitor_id = v.id
+			FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+			LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 			WHERE 1=1" . $spam_clause . "
 			ORDER BY s.start_time DESC
 			LIMIT %d",

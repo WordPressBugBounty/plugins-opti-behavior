@@ -30,6 +30,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Opti_Behavior_Smart_Insights_Repository {
 
+	/** Marker of a compressed cold JSON column (OPT-3279), see pack_json(). */
+	const JSON_PACK_PREFIX = 'OBZ1:';
+
 	const STATUS_NEW           = 'new';
 	const STATUS_VIEWED        = 'viewed';
 	const STATUS_IN_PROGRESS   = 'in_progress';
@@ -91,7 +94,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 	public function __construct( $table = '' ) {
 		global $wpdb;
 
-		$this->table = $table ? $table : $wpdb->prefix . 'optibehavior_insights';
+		$this->table = $table ? $table : Opti_Behavior_DB::table( 'insights' );
 	}
 
 	/**
@@ -204,7 +207,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$params   = $statuses;
 		$params[] = $cutoff;
 
-		$deleted = $wpdb->query( $wpdb->prepare( $sql, $params ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$deleted = Opti_Behavior_DB::db()->query( $wpdb->prepare( $sql, $params ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 
 		return false === $deleted ? 0 : (int) $deleted;
 	}
@@ -225,7 +228,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return $this->table_exists;
 		}
 
-		$this->table_exists = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $this->table ) );
+		$this->table_exists = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $this->table ) );
 		if ( $this->table_exists && ! $this->schema_checked ) {
 			$this->ensure_optional_schema();
 		}
@@ -330,7 +333,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 				$data['resolved_at'] = $existing['resolved_at'];
 			}
 
-			$result = $wpdb->update(
+			$result = Opti_Behavior_DB::db()->update(
 				$this->table,
 				$data,
 				array( 'id' => (int) $existing['id'] ),
@@ -348,12 +351,12 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return (int) $existing['id'];
 		}
 
-		$result = $wpdb->insert( $this->table, $data, $this->get_format_list( $data ) );
+		$result = Opti_Behavior_DB::db()->insert( $this->table, $data, $this->get_format_list( $data ) );
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_insert_failed', __( 'Unable to save the Smart Insight.', 'opti-behavior' ) );
 		}
 
-		$insert_id = (int) $wpdb->insert_id;
+		$insert_id = (int) Opti_Behavior_DB::db()->insert_id;
 		self::flush_menu_severity();
 		$this->auto_resolve_superseded_insights( $insert_id, $data );
 
@@ -400,7 +403,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$sql = "SELECT COUNT(*) FROM {$this->table} WHERE " . implode( ' AND ', $where );
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table name is internal; placeholders prepared below.
-		return (int) $wpdb->get_var( $wpdb->prepare( $sql, $values ) );
+		return (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( $sql, $values ) );
 	}
 
 	/**
@@ -417,7 +420,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return null;
 		}
 
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$this->table} WHERE id = %d", $id ), ARRAY_A );
+		$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( "SELECT * FROM {$this->table} WHERE id = %d", $id ), ARRAY_A );
 
 		return $row ? $this->decode_insight_row( $row ) : null;
 	}
@@ -442,7 +445,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return '';
 		}
 
-		$value = $wpdb->get_var(
+		$value = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare( "SELECT MIN(created_at) FROM {$this->table} WHERE group_key = %s", $group_key )
 		);
 
@@ -482,7 +485,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		}
 
 		$sql = "SELECT * FROM {$this->table} WHERE " . implode( ' AND ', $where ) . ' ORDER BY date_to DESC, id DESC LIMIT 1';
-		$row = $wpdb->get_row( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( $sql, $values ), ARRAY_A );
 
 		return $row ? $this->decode_insight_row( $row ) : null;
 	}
@@ -539,7 +542,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$values[] = max( 1, min( 100, absint( $args['limit'] ) ) );
 
 		$sql  = "SELECT * FROM {$this->table} WHERE " . implode( ' AND ', $where ) . ' ORDER BY resolved_at DESC, id DESC LIMIT %d';
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
 
 		return $rows ? array_map( array( $this, 'decode_insight_row' ), $rows ) : array();
 	}
@@ -642,7 +645,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$values[] = $limit;
 		$values[] = $offset;
 
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
 		if ( ! $rows ) {
 			return array();
 		}
@@ -749,7 +752,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			$sql = $wpdb->prepare( $sql, $values );
 		}
 
-		return (int) $wpdb->get_var( $sql );
+		return (int) Opti_Behavior_DB::db()->get_var( $sql );
 	}
 
 	/**
@@ -1315,7 +1318,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$now      = $this->current_mysql_time();
 		$sql      = "UPDATE {$this->table} SET status = %s, updated_at = %s, resolved_at = %s WHERE " . implode( ' AND ', $where );
 		$prepared = $wpdb->prepare( $sql, array_merge( array( self::STATUS_AUTO_RESOLVED, $now, $now ), $values ) );
-		$result   = $wpdb->query( $prepared );
+		$result   = Opti_Behavior_DB::db()->query( $prepared );
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_auto_resolve_unseen_failed', __( 'Unable to auto-resolve Smart Insights that no longer trigger.', 'opti-behavior' ) );
@@ -1338,7 +1341,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		global $wpdb;
 		static $seen = array();
 		if ( ! isset( $seen[ $table ] ) ) {
-			$seen[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+			$seen[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 		}
 
 		return $seen[ $table ];
@@ -1367,7 +1370,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$statuses = array( self::STATUS_NEW, self::STATUS_VIEWED, self::STATUS_IN_PROGRESS );
 		$now      = $this->current_mysql_time();
 		$sql      = "UPDATE {$this->table} SET status = %s, updated_at = %s, resolved_at = %s WHERE group_key IN (" . implode( ',', array_fill( 0, count( $group_keys ), '%s' ) ) . ') AND status IN (' . implode( ',', array_fill( 0, count( $statuses ), '%s' ) ) . ')';
-		$result   = $wpdb->query( $wpdb->prepare( $sql, array_merge( array( self::STATUS_MERGED_DUPLICATE, $now, $now ), $group_keys, $statuses ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
+		$result   = Opti_Behavior_DB::db()->query( $wpdb->prepare( $sql, array_merge( array( self::STATUS_MERGED_DUPLICATE, $now, $now ), $group_keys, $statuses ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_merge_failed', __( 'Unable to close Smart Insights merged into a twin card.', 'opti-behavior' ) );
@@ -1439,7 +1442,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 
 		$now      = $this->current_mysql_time();
 		$sql      = "UPDATE {$this->table} SET status = %s, updated_at = %s, resolved_at = %s WHERE " . implode( ' AND ', $where );
-		$result   = $wpdb->query( $wpdb->prepare( $sql, array_merge( array( self::STATUS_RULE_UPDATED, $now, $now ), $values ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
+		$result   = Opti_Behavior_DB::db()->query( $wpdb->prepare( $sql, array_merge( array( self::STATUS_RULE_UPDATED, $now, $now ), $values ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_rule_updated_failed', __( 'Unable to close Smart Insights raised by an older rule.', 'opti-behavior' ) );
@@ -1475,7 +1478,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$statuses = array( self::STATUS_NEW, self::STATUS_VIEWED, self::STATUS_IN_PROGRESS );
 		$now      = $this->current_mysql_time();
 		$sql      = "UPDATE {$this->table} SET status = %s, updated_at = %s, resolved_at = %s WHERE entity_type = 'funnel' AND entity_id IN (" . implode( ',', array_fill( 0, count( $ids ), '%s' ) ) . ') AND status IN (' . implode( ',', array_fill( 0, count( $statuses ), '%s' ) ) . ')';
-		$result   = $wpdb->query( $wpdb->prepare( $sql, array_merge( array( self::STATUS_RULE_UPDATED, $now, $now ), $ids, $statuses ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
+		$result   = Opti_Behavior_DB::db()->query( $wpdb->prepare( $sql, array_merge( array( self::STATUS_RULE_UPDATED, $now, $now ), $ids, $statuses ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_suggested_funnel_failed', __( 'Unable to close Smart Insights raised by an older rule.', 'opti-behavior' ) );
@@ -1517,7 +1520,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			$statuses,
 			array( $this->normalize_date( $date_from ), $this->normalize_date( $date_to ), $this->normalize_datetime( $before ) )
 		);
-		$result   = $wpdb->query( $wpdb->prepare( $sql, $values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
+		$result   = Opti_Behavior_DB::db()->query( $wpdb->prepare( $sql, $values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders built above.
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_rule_updated_failed', __( 'Unable to close Smart Insights raised by an older rule.', 'opti-behavior' ) );
@@ -1581,7 +1584,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 
 		$values[] = $limit;
 		$sql      = "SELECT * FROM {$this->table} WHERE " . implode( ' AND ', $where ) . ' ORDER BY date_to DESC, updated_at DESC LIMIT %d';
-		$rows     = $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		$rows     = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
 
 		return $rows ? array_map( array( $this, 'decode_insight_row' ), $rows ) : array();
 	}
@@ -1627,7 +1630,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			$formats[]           = null;
 		}
 
-		$result = $wpdb->update( $this->table, $data, array( 'id' => $id ), $formats, array( '%d' ) );
+		$result = Opti_Behavior_DB::db()->update( $this->table, $data, array( 'id' => $id ), $formats, array( '%d' ) );
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_status_failed', __( 'Unable to update Smart Insight status.', 'opti-behavior' ) );
@@ -1722,7 +1725,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return new WP_Error( 'opti_behavior_smart_insights_outcome_column_missing', __( 'The Smart Insights outcome column is not available yet.', 'opti-behavior' ) );
 		}
 
-		$result = $wpdb->update(
+		$result = Opti_Behavior_DB::db()->update(
 			$this->table,
 			array(
 				'outcome_json' => $this->encode_optional_json_field( $outcome ),
@@ -1791,7 +1794,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			ORDER BY resolved_at ASC
 			LIMIT %d";
 
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare( $sql, self::STATUS_RESOLVED, $newest, $oldest, $pending, $limit ),
 			ARRAY_A
 		);
@@ -1839,7 +1842,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			$this->ensure_optional_schema();
 		}
 
-		$result = $wpdb->update(
+		$result = Opti_Behavior_DB::db()->update(
 			$this->table,
 			array(
 				$column      => $this->encode_optional_json_field( $value ),
@@ -1925,7 +1928,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$now      = $this->current_mysql_time();
 		$sql      = "UPDATE {$this->table} SET status = %s, updated_at = %s, resolved_at = %s WHERE " . implode( ' AND ', $where );
 		$prepared = $wpdb->prepare( $sql, array_merge( array( self::STATUS_AUTO_RESOLVED, $now, $now ), $values ) );
-		$result   = $wpdb->query( $prepared );
+		$result   = Opti_Behavior_DB::db()->query( $prepared );
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_auto_resolve_failed', __( 'Unable to auto-resolve stale Smart Insights.', 'opti-behavior' ) );
@@ -1988,7 +1991,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		$now      = $this->current_mysql_time();
 		$sql      = "UPDATE {$this->table} SET status = %s, updated_at = %s, resolved_at = %s WHERE " . implode( ' AND ', $where );
 		$prepared = $wpdb->prepare( $sql, array_merge( array( self::STATUS_AUTO_RESOLVED, $now, $now ), $values ) );
-		$result   = $wpdb->query( $prepared );
+		$result   = Opti_Behavior_DB::db()->query( $prepared );
 
 		if ( false === $result ) {
 			return new WP_Error( 'opti_behavior_smart_insights_supersede_failed', __( 'Unable to supersede older Smart Insight snapshots.', 'opti-behavior' ) );
@@ -2015,7 +2018,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 
 		self::flush_menu_severity();
 
-		return $wpdb->query( "TRUNCATE TABLE {$this->table}" );
+		return Opti_Behavior_DB::db()->query( "TRUNCATE TABLE {$this->table}" );
 	}
 
 	/**
@@ -2193,7 +2196,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			$sql  = "SELECT SUM( scores_json LIKE %s ) AS critical, SUM( scores_json LIKE %s OR scores_json LIKE %s ) AS warning FROM {$this->table} WHERE " . implode( ' AND ', $where );
 
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table name is internal; placeholders prepared here.
-			$row = $wpdb->get_row( $wpdb->prepare( $sql, array_merge( array( $like( 'critical' ), $like( 'high' ), $like( 'medium' ) ), $values ) ), ARRAY_A );
+			$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( $sql, array_merge( array( $like( 'critical' ), $like( 'high' ), $like( 'medium' ) ), $values ) ), ARRAY_A );
 
 			$result['critical'] = isset( $row['critical'] ) ? (int) $row['critical'] : 0;
 			$result['warning']  = isset( $row['warning'] ) ? (int) $row['warning'] : 0;
@@ -2268,7 +2271,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			ORDER BY (date_from = %s AND date_to = %s) DESC, updated_at DESC, id DESC
 			LIMIT 1';
 
-		$row    = $wpdb->get_row( $wpdb->prepare( $sql, $values ), ARRAY_A );
+		$row    = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( $sql, $values ), ARRAY_A );
 
 		return $row ? $row : null;
 	}
@@ -2322,7 +2325,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			)
 		);
 
-		return array(
+		$data = array(
 			'signal_id'                => sanitize_key( $insight['signal_id'] ),
 			'signal_name'              => sanitize_text_field( $insight['signal_name'] ),
 			'category'                 => isset( $insight['category'] ) ? sanitize_text_field( $insight['category'] ) : '',
@@ -2359,6 +2362,16 @@ class Opti_Behavior_Smart_Insights_Repository {
 			'last_seen_at'             => isset( $insight['last_seen_at'] ) ? $this->normalize_datetime( $insight['last_seen_at'] ) : $now,
 			'resolved_at'              => $resolved_at,
 		);
+
+		// OPT-3279: pack the cold JSON columns (never SQL-searched) before they
+		// are written. Reads go through decode_json_field(), which unpacks.
+		foreach ( self::get_packable_json_columns() as $column ) {
+			if ( isset( $data[ $column ] ) ) {
+				$data[ $column ] = self::pack_json( $data[ $column ] );
+			}
+		}
+
+		return $data;
 	}
 
 	/**
@@ -2559,9 +2572,97 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return $value;
 		}
 
-		$decoded = json_decode( (string) $value, true );
+		$decoded = json_decode( self::unpack_json( (string) $value ), true );
 
 		return is_array( $decoded ) ? $decoded : array();
+	}
+
+	/**
+	 * Cold JSON columns of the insights table that may be stored compressed
+	 * (OPT-3279 space audit).
+	 *
+	 * Measured on a real install: 733 insight rows = 52.5 MB, ~148 KB per row,
+	 * for ~25 KB of JSON per row — a dozen separate LONGTEXT columns, each one
+	 * paying for its own off-page storage. These columns are only ever read
+	 * back through `decode_json_field()`, so their bytes can be packed.
+	 *
+	 * NOT in the list, on purpose: `scores_json` and `outcome_json` (this
+	 * class runs `LIKE` on them) and `metrics_json` / `detection_json` /
+	 * `correlation_json` (the Pro adapter and the stored-page-names pass run
+	 * `LIKE` / `REGEXP` on them). A compressed value would make such a search
+	 * silently miss.
+	 *
+	 * @since 1.11.0
+	 * @return string[]
+	 */
+	public static function get_packable_json_columns() {
+		return array(
+			'segment_json',
+			'related_reports_json',
+			'evidence_refs_json',
+			'trend_json',
+			'hypothesis_json',
+			'impact_json',
+			'recommended_actions_json',
+			'likely_causes_json',
+			'experiment_json',
+		);
+	}
+
+	/**
+	 * Compress a stored JSON payload when it is worth it.
+	 *
+	 * Format: `OBZ1:` + base64 of `gzcompress()`. Base64 keeps the value plain
+	 * ASCII, which a utf8mb4 LONGTEXT column stores unchanged (raw deflate
+	 * bytes would be mangled). The packed form is used only when it is
+	 * actually shorter, so a small payload stays readable JSON and an older
+	 * plugin version reading the column still sees what it always saw.
+	 *
+	 * @since 1.11.0
+	 *
+	 * @param string|null $json JSON string (or null for an untouched column).
+	 * @return string|null
+	 */
+	public static function pack_json( $json ) {
+		if ( null === $json || ! is_string( $json ) || '' === $json ) {
+			return $json;
+		}
+		$min = (int) apply_filters( 'opti_behavior_insights_json_pack_min_bytes', 2048 );
+		if ( $min <= 0 || strlen( $json ) < $min || ! function_exists( 'gzcompress' ) ) {
+			return $json;
+		}
+		if ( 0 === strpos( $json, self::JSON_PACK_PREFIX ) ) {
+			return $json; // Already packed.
+		}
+		$deflated = gzcompress( $json, 6 );
+		if ( false === $deflated ) {
+			return $json;
+		}
+		$packed = self::JSON_PACK_PREFIX . base64_encode( $deflated );
+
+		return strlen( $packed ) < strlen( $json ) ? $packed : $json;
+	}
+
+	/**
+	 * Plain JSON out of a stored value, packed or not (OPT-3279).
+	 *
+	 * @since 1.11.0
+	 *
+	 * @param string $value Stored column value.
+	 * @return string JSON string; the input itself when it is not packed.
+	 */
+	public static function unpack_json( $value ) {
+		$value = (string) $value;
+		if ( 0 !== strpos( $value, self::JSON_PACK_PREFIX ) ) {
+			return $value;
+		}
+		$raw = base64_decode( substr( $value, strlen( self::JSON_PACK_PREFIX ) ), true );
+		if ( false === $raw || ! function_exists( 'gzuncompress' ) ) {
+			return '';
+		}
+		$json = @gzuncompress( $raw ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A truncated / foreign value must degrade to "no payload", never to a PHP warning on an admin screen.
+
+		return false === $json ? '' : $json;
 	}
 
 	/**
@@ -2666,7 +2767,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Plugin-owned table name; the id is prepared.
-		$grand_parent = (int) $wpdb->get_var( $wpdb->prepare( "SELECT parent_insight_id FROM {$this->table} WHERE id = %d", $parent_id ) );
+		$grand_parent = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT parent_insight_id FROM {$this->table} WHERE id = %d", $parent_id ) );
 		if ( $grand_parent === $self_id ) {
 			$data['parent_insight_id'] = null;
 		}
@@ -2691,7 +2792,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		// Plugin-owned table name, no user input (sniffs are disabled for the whole file, see the header).
 		// Only story children carry a parent: a small set, matched in PHP (a
 		// self-join cannot run on the TEMPORARY shadow tables of the tests).
-		$rows = $wpdb->get_results( "SELECT id, parent_insight_id FROM {$this->table} WHERE parent_insight_id > 0", ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( "SELECT id, parent_insight_id FROM {$this->table} WHERE parent_insight_id > 0", ARRAY_A );
 
 		$parent_of = array();
 		foreach ( (array) $rows as $row ) {
@@ -2709,7 +2810,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 			return 0;
 		}
 
-		$updated = $wpdb->query( "UPDATE {$this->table} SET parent_insight_id = NULL WHERE id IN (" . implode( ',', $ids ) . ')' );
+		$updated = Opti_Behavior_DB::db()->query( "UPDATE {$this->table} SET parent_insight_id = NULL WHERE id IN (" . implode( ',', $ids ) . ')' );
 
 		self::flush_menu_severity();
 
@@ -2934,7 +3035,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 	/**
 	 * Ensure optional Phase 0 columns exist for interrupted upgrades.
 	 *
-	 * The main migration remains in dbDelta(), but repository writes also guard
+	 * The main migration remains in Opti_Behavior_DB::create_table(), but repository writes also guard
 	 * themselves so existing rows survive partial uploads or same-version dev
 	 * installs where activation has not re-run yet.
 	 *
@@ -2969,7 +3070,7 @@ class Opti_Behavior_Smart_Insights_Repository {
 		foreach ( $columns as $column => $alter_sql ) {
 			if ( ! $this->column_exists( $column ) ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange -- Internal allowlisted migration after column-existence check.
-				$wpdb->query( "ALTER TABLE {$this->table} {$alter_sql}" );
+				Opti_Behavior_DB::db()->query( "ALTER TABLE {$this->table} {$alter_sql}" );
 			}
 		}
 	}
@@ -2983,10 +3084,10 @@ class Opti_Behavior_Smart_Insights_Repository {
 	private function column_exists( $column ) {
 		global $wpdb;
 
-		return (bool) $wpdb->get_var(
+		return (bool) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s",
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				$this->table,
 				$column
 			)

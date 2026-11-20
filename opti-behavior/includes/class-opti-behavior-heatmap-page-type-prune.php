@@ -570,7 +570,7 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 			}
 
 			global $wpdb;
-			$table   = $wpdb->prefix . 'optibehavior_heatmap_pages';
+			$table   = Opti_Behavior_DB::table( 'heatmap_pages' );
 			$columns = self::table_columns( $table );
 			$storage = class_exists( 'Opti_Behavior_Heatmap_Storage' ) ? Opti_Behavior_Heatmap_Storage::get_instance() : null;
 			if ( empty( $columns ) || ! $storage || ! method_exists( $storage, 'archive_hash_dir_to_orphaned' ) ) {
@@ -609,7 +609,7 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 			$pass_done   = false;
 			while ( microtime( true ) < $deadline ) {
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table, columns from INFORMATION_SCHEMA allow-list.
-				$rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$select} FROM {$table} WHERE id > %d ORDER BY id ASC LIMIT %d", (int) $state['cursor'], self::BATCH_SIZE ) );
+				$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( "SELECT {$select} FROM {$table} WHERE id > %d ORDER BY id ASC LIMIT %d", (int) $state['cursor'], self::BATCH_SIZE ) );
 				if ( empty( $rows ) ) {
 					$pass_done = true;
 					break;
@@ -787,7 +787,7 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 			}
 			if ( class_exists( 'Opti_Behavior_DB_Schema_Migration' ) && method_exists( 'Opti_Behavior_DB_Schema_Migration', 'request_optimize' ) ) {
 				global $wpdb;
-				Opti_Behavior_DB_Schema_Migration::request_optimize( array( $wpdb->prefix . 'optibehavior_heatmap_pages', $wpdb->prefix . 'optibehavior_heatmap_daily' ) );
+				Opti_Behavior_DB_Schema_Migration::request_optimize( array( Opti_Behavior_DB::table( 'heatmap_pages' ), Opti_Behavior_DB::table( 'heatmap_daily' ) ) );
 			}
 		}
 	}
@@ -834,7 +834,7 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 			}
 
 			global $wpdb;
-			$table      = $wpdb->prefix . 'optibehavior_heatmap_pages';
+			$table      = Opti_Behavior_DB::table( 'heatmap_pages' );
 			$has_table  = ! empty( self::table_columns( $table ) );
 			$data_dir   = self::data_dir();
 			$orphan_dir = self::orphan_dir();
@@ -864,7 +864,7 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 					if ( $has_table ) {
 						$now = current_time( 'mysql' );
 						// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table.
-						$wpdb->query(
+						Opti_Behavior_DB::db()->query(
 							$wpdb->prepare(
 								"INSERT IGNORE INTO {$table} (page_id, url_hash, url, created_at, updated_at, click_count, move_count, scroll_count, last_data_at) VALUES (%d, %s, %s, %s, %s, %d, %d, %d, %s)",
 								isset( $entry['p'] ) ? (int) $entry['p'] : 0,
@@ -1263,12 +1263,12 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 		if ( '' === $since ) {
 			return null;
 		}
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		if ( ! isset( self::table_columns( $table )['last_data_at'] ) ) {
 			return null;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Plugin table; indexed on last_data_at.
-		$rows     = $wpdb->get_results( $wpdb->prepare( "SELECT url, last_data_at FROM {$table} WHERE last_data_at > %s ORDER BY last_data_at DESC LIMIT 500", $since ) );
+		$rows     = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( "SELECT url, last_data_at FROM {$table} WHERE last_data_at > %s ORDER BY last_data_at DESC LIMIT 500", $since ) );
 		$count    = 0;
 		$examples = array();
 		foreach ( (array) $rows as $row ) {
@@ -1531,7 +1531,7 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 	private static function table_columns( $table ) {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema probe.
-		$columns = $wpdb->get_col( $wpdb->prepare( 'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s', DB_NAME, $table ) );
+		$columns = Opti_Behavior_DB::db()->get_col( $wpdb->prepare( 'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s', Opti_Behavior_DB::name(), $table ) );
 		return is_array( $columns ) ? array_flip( $columns ) : array();
 	}
 
@@ -1540,20 +1540,19 @@ class Opti_Behavior_Heatmap_Page_Type_Prune {
 	 */
 	private static function has_heatmap_rows() {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table = Opti_Behavior_DB::table( 'heatmap_pages' );
 		if ( empty( self::table_columns( $table ) ) ) {
 			return false;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table.
-		return (bool) $wpdb->get_var( "SELECT id FROM {$table} LIMIT 1" );
+		return (bool) Opti_Behavior_DB::db()->get_var( "SELECT id FROM {$table} LIMIT 1" );
 	}
 
 	/**
 	 * @return string Heatmap data root (trailing slash) or ''.
 	 */
 	private static function data_dir() {
-		$upload = wp_upload_dir( null, false );
-		return empty( $upload['basedir'] ) ? '' : trailingslashit( $upload['basedir'] ) . 'opti-behavior-data/';
+		return Opti_Behavior_Storage_Location::base_dir();
 	}
 
 	/**

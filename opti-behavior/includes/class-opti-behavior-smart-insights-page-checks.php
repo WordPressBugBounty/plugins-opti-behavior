@@ -1040,9 +1040,9 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 			return self::$site_memo[ $key ];
 		}
 
-		$pageviews = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions  = $wpdb->prefix . 'optibehavior_sessions';
-		$events    = $wpdb->prefix . 'optibehavior_events';
+		$pageviews = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions  = Opti_Behavior_DB::table( 'sessions' );
+		$events    = Opti_Behavior_DB::table( 'events' );
 		if ( ! $this->table_exists( $pageviews ) || ! $this->table_exists( $sessions ) ) {
 			self::$site_memo[ $key ] = $empty;
 			return $empty;
@@ -1056,7 +1056,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		$scroll_n    = $this->column_exists( $pageviews, 'scroll_depth' ) ? 'COUNT(NULLIF(pv.scroll_depth, 0))' : '0';
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin tables ($wpdb->prefix + fixed suffix); the interpolated fragments ($spam_sql / $event_spam = stored-verdict filter of Stats_Spam_Filter, column expressions) are fixed SQL built by this class, never request data; dates and ids are bound by prepare(); read-only analytics query, once per Smart Insights generation.
-		$row = $wpdb->get_row(
+		$row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT COUNT(DISTINCT pv.session_id) AS sessions,
 					{$time_expr} AS avg_time_on_page, {$time_n} AS time_samples,
@@ -1073,7 +1073,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		$clicks = 0;
 		if ( $this->table_exists( $events ) ) {
 			$event_spam = '' !== $spam ? " AND e.session_id IN (SELECT s.id FROM {$sessions} s WHERE {$spam})" : '';
-			$clicks     = (int) $wpdb->get_var(
+			$clicks     = (int) Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(DISTINCT e.session_id) FROM {$events} e WHERE e.event IN (%d, %d) AND e.insert_at BETWEEN %s AND %s{$event_spam}",
 					self::click_code( 'CLICK_PC', 16 ),
@@ -1112,8 +1112,8 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 	private function get_top_clicked_element( $page_id, $from, $to, $exclude_spam ) {
 		global $wpdb;
 
-		$events   = $wpdb->prefix . 'optibehavior_events';
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$events   = Opti_Behavior_DB::table( 'events' );
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		$start    = $this->normalize_datetime( $from, '00:00:00' );
 		$end      = $this->normalize_datetime( $to, '23:59:59' );
 		if ( '' === $start || '' === $end || ! $this->table_exists( $events ) || ! $this->column_exists( $events, 'element_tag' ) ) {
@@ -1126,7 +1126,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		$event_spam = '' !== $spam ? " AND e.session_id IN (SELECT s.id FROM {$sessions} s WHERE {$spam})" : '';
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin tables ($wpdb->prefix + fixed suffix); the interpolated fragments ($spam_sql / $event_spam = stored-verdict filter of Stats_Spam_Filter, column expressions) are fixed SQL built by this class, never request data; dates and ids are bound by prepare(); read-only analytics query, once per Smart Insights generation.
-		$row = $wpdb->get_row(
+		$row = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT {$text_col} AS label, LOWER(e.element_tag) AS tag, COUNT(*) AS clicks
 				FROM {$events} e
@@ -1166,9 +1166,9 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 	private function get_device_click_sessions( $from, $to, $exclude_spam ) {
 		global $wpdb;
 
-		$events   = $wpdb->prefix . 'optibehavior_events';
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
-		$visitors = $wpdb->prefix . 'optibehavior_visitors';
+		$events   = Opti_Behavior_DB::table( 'events' );
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
+		$visitors = Opti_Behavior_DB::table( 'visitors' );
 		$start    = $this->normalize_datetime( $from, '00:00:00' );
 		$end      = $this->normalize_datetime( $to, '23:59:59' );
 		if ( '' === $start || '' === $end || ! $this->table_exists( $events ) || ! $this->table_exists( $sessions ) || ! $this->table_exists( $visitors ) || ! $this->column_exists( $visitors, 'device_type' ) ) {
@@ -1179,7 +1179,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		$spam_sql = '' !== $spam ? " AND ({$spam})" : '';
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin tables ($wpdb->prefix + fixed suffix); the interpolated fragments ($spam_sql / $event_spam = stored-verdict filter of Stats_Spam_Filter, column expressions) are fixed SQL built by this class, never request data; dates and ids are bound by prepare(); read-only analytics query, once per Smart Insights generation.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT COALESCE(NULLIF(v.device_type, ''), 'unknown') AS device, COUNT(DISTINCT e.session_id) AS clicked
 				FROM {$events} e
@@ -1225,8 +1225,8 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 	private function get_top_page_id( $from, $to, $exclude_spam ) {
 		global $wpdb;
 
-		$pageviews = $wpdb->prefix . 'optibehavior_pageviews';
-		$sessions  = $wpdb->prefix . 'optibehavior_sessions';
+		$pageviews = Opti_Behavior_DB::table( 'pageviews' );
+		$sessions  = Opti_Behavior_DB::table( 'sessions' );
 		$start     = $this->normalize_datetime( $from, '00:00:00' );
 		$end       = $this->normalize_datetime( $to, '23:59:59' );
 		if ( '' === $start || '' === $end || ! $this->table_exists( $pageviews ) || ! $this->table_exists( $sessions ) ) {
@@ -1237,7 +1237,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		$spam_sql = '' !== $spam ? " AND ({$spam})" : '';
 
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin tables ($wpdb->prefix + fixed suffix); the interpolated fragments ($spam_sql / $event_spam = stored-verdict filter of Stats_Spam_Filter, column expressions) are fixed SQL built by this class, never request data; dates and ids are bound by prepare(); read-only analytics query, once per Smart Insights generation.
-		$page_id = $wpdb->get_var(
+		$page_id = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT pv.page_id FROM {$pageviews} pv
 				INNER JOIN {$sessions} s ON pv.session_id = s.id
@@ -1355,7 +1355,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		static $cache = array();
 		if ( ! isset( $cache[ $table ] ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$cache[ $table ] = $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+			$cache[ $table ] = $table === Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 		}
 		return $cache[ $table ];
 	}
@@ -1373,7 +1373,7 @@ class Opti_Behavior_Smart_Insights_Page_Checks {
 		$key = $table . '.' . $column;
 		if ( ! isset( $cache[ $key ] ) ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$cache[ $key ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s', DB_NAME, $table, $column ) );
+			$cache[ $key ] = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s', Opti_Behavior_DB::name(), $table, $column ) );
 		}
 		return $cache[ $key ];
 	}

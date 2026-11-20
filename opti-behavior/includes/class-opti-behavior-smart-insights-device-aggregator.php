@@ -57,9 +57,9 @@ class Opti_Behavior_Smart_Insights_Device_Aggregator {
 		$limit        = max( 1, min( 100, absint( $args['limit'] ) ) );
 		$min_sessions = max( 0, absint( $args['min_sessions'] ) );
 
-		$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
-		$visitors_table  = $wpdb->prefix . 'optibehavior_visitors';
-		$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
+		$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
+		$visitors_table  = Opti_Behavior_DB::table( 'visitors' );
+		$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 
 		if ( ! $this->table_exists( $sessions_table ) ) {
 			return array();
@@ -113,7 +113,7 @@ class Opti_Behavior_Smart_Insights_Device_Aggregator {
 			$prepared = $wpdb->prepare( $sql, $start_date, $end_date, $min_sessions, $limit );
 		}
 
-		$rows = $wpdb->get_results( $prepared, ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $prepared, ARRAY_A );
 		if ( ! $rows ) {
 			return array();
 		}
@@ -163,7 +163,7 @@ class Opti_Behavior_Smart_Insights_Device_Aggregator {
 		if ( isset( $this->table_exists[ $table ] ) ) {
 			return $this->table_exists[ $table ];
 		}
-		$this->table_exists[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+		$this->table_exists[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 		return $this->table_exists[ $table ];
 	}
 
@@ -174,7 +174,7 @@ class Opti_Behavior_Smart_Insights_Device_Aggregator {
 		if ( isset( $this->column_exists[ $key ] ) ) {
 			return $this->column_exists[ $key ];
 		}
-		$this->column_exists[ $key ] = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", DB_NAME, $table, $column ) );
+		$this->column_exists[ $key ] = (bool) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s", Opti_Behavior_DB::name(), $table, $column ) );
 		return $this->column_exists[ $key ];
 	}
 
@@ -185,7 +185,7 @@ class Opti_Behavior_Smart_Insights_Device_Aggregator {
 			// One counting universe with Traffic (OPT-588): stored verdict only.
 			return Opti_Behavior_Stats_Spam_Filter::session_sql( $table_alias, 'AND', true );
 		}
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 		$prefix         = $table_alias ? $table_alias . '.' : '';
 		$conditions     = array();
 

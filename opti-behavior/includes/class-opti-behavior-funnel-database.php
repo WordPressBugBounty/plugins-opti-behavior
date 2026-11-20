@@ -35,10 +35,10 @@ class Opti_Behavior_Funnel_Database {
 	 *
 	 * Called from Opti_Behavior_Heatmap_Database::setup_locked() (activation,
 	 * plugin update, admin self-heal). Never called on a front-end or AJAX
-	 * request: dbDelta() used to run DESCRIBE + SHOW INDEX on both tables on
+	 * request: Opti_Behavior_DB::create_table() used to run DESCRIBE + SHOW INDEX on both tables on
 	 * every request of the site.
 	 *
-	 * @return bool True when dbDelta() ran.
+	 * @return bool True when Opti_Behavior_DB::create_table() ran.
 	 */
 	public static function maybe_create_tables() {
 		global $wpdb;
@@ -48,7 +48,7 @@ class Opti_Behavior_Funnel_Database {
 			foreach ( array( 'opti_behavior_funnels', 'opti_behavior_funnel_tracking' ) as $suffix ) {
 				$table = $wpdb->prefix . $suffix;
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema check during setup only.
-				if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
+				if ( ! Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
 					$missing = true;
 					break;
 				}
@@ -72,10 +72,10 @@ class Opti_Behavior_Funnel_Database {
 		$engine          = Opti_Behavior_Heatmap_Database::engine_clause();
 
 		// Table for funnel definitions
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// Table for funnel step tracking
-		$table_funnel_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
+		$table_funnel_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
 
 		$sql_funnels = "CREATE TABLE {$table_funnels} (
 			id bigint(20) NOT NULL AUTO_INCREMENT,
@@ -113,8 +113,8 @@ class Opti_Behavior_Funnel_Database {
 
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		$previous_version = get_option( self::DB_VERSION_OPTION );
-		dbDelta( $sql_funnels );
-		dbDelta( $sql_tracking );
+		Opti_Behavior_DB::create_table( $sql_funnels );
+		Opti_Behavior_DB::create_table( $sql_tracking );
 		self::$confirmed_column = null;
 
 		// OPT-1619: funnels the auto-builder created from a template and the
@@ -155,9 +155,9 @@ class Opti_Behavior_Funnel_Database {
 		if ( ! self::has_confirmed_column() ) {
 			return 0;
 		}
-		$table = $wpdb->prefix . 'opti_behavior_funnels';
+		$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema migration on the plugin table, no input.
-		$done = $wpdb->query( "UPDATE {$table} SET confirmed = 0, updated_at = updated_at WHERE source = 'auto' AND confirmed = 1 AND status IN ( 'active', 'suspended' ) AND ( updated_at IS NULL OR created_at IS NULL OR updated_at <= DATE_ADD( created_at, INTERVAL 60 SECOND ) )" );
+		$done = Opti_Behavior_DB::db()->query( "UPDATE {$table} SET confirmed = 0, updated_at = updated_at WHERE source = 'auto' AND confirmed = 1 AND status IN ( 'active', 'suspended' ) AND ( updated_at IS NULL OR created_at IS NULL OR updated_at <= DATE_ADD( created_at, INTERVAL 60 SECOND ) )" );
 		self::$suggested_ids = null;
 
 		return (int) $done;
@@ -174,9 +174,9 @@ class Opti_Behavior_Funnel_Database {
 		global $wpdb;
 
 		if ( null === self::$confirmed_column ) {
-			$table = $wpdb->prefix . 'opti_behavior_funnels';
+			$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Schema probe of the plugin table, memoized per request.
-			self::$confirmed_column = (bool) $wpdb->get_var( "SHOW COLUMNS FROM {$table} LIKE 'confirmed'" );
+			self::$confirmed_column = (bool) Opti_Behavior_DB::db()->get_var( "SHOW COLUMNS FROM {$table} LIKE 'confirmed'" );
 		}
 
 		return self::$confirmed_column;
@@ -210,9 +210,9 @@ class Opti_Behavior_Funnel_Database {
 		if ( null === self::$suggested_ids ) {
 			self::$suggested_ids = array();
 			if ( self::has_confirmed_column() ) {
-				$table = $wpdb->prefix . 'opti_behavior_funnels';
+				$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table, no input, memoized per request.
-				self::$suggested_ids = array_map( 'intval', (array) $wpdb->get_col( "SELECT id FROM {$table} WHERE confirmed = 0 AND status <> 'deleted'" ) );
+				self::$suggested_ids = array_map( 'intval', (array) Opti_Behavior_DB::db()->get_col( "SELECT id FROM {$table} WHERE confirmed = 0 AND status <> 'deleted'" ) );
 			}
 		}
 
@@ -236,9 +236,9 @@ class Opti_Behavior_Funnel_Database {
 		if ( ! self::has_confirmed_column() ) {
 			return true;
 		}
-		$table = $wpdb->prefix . 'opti_behavior_funnels';
+		$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Plugin table, id bound by update().
-		$done                = $wpdb->update( $table, array( 'confirmed' => 1 ), array( 'id' => $funnel_id ), array( '%d' ), array( '%d' ) );
+		$done                = Opti_Behavior_DB::db()->update( $table, array( 'confirmed' => 1 ), array( 'id' => $funnel_id ), array( '%d' ), array( '%d' ) );
 		self::$suggested_ids = null;
 
 		return false !== $done;

@@ -304,9 +304,9 @@ class Opti_Behavior_Tracker_Heartbeat {
 	 */
 	public function funnel_enabled() {
 		global $wpdb;
-		$table = $wpdb->prefix . 'opti_behavior_funnels';
+		$table = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Hard-coded plugin table name from $wpdb->prefix; no dynamic values.
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status = 'active'" ) > 0;
+		return (int) Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM {$table} WHERE status = 'active'" ) > 0;
 	}
 
 	/**
@@ -318,8 +318,8 @@ class Opti_Behavior_Tracker_Heartbeat {
 	 */
 	public function funnel_event_count( $since ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'opti_behavior_funnel_tracking';
-		return (int) $wpdb->get_var(
+		$table = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
+		return (int) Opti_Behavior_DB::db()->get_var(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Hard-coded plugin table name from $wpdb->prefix; values bound via prepare().
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE entry_time >= %s OR last_activity >= %s", $since, $since )
 		);
@@ -347,8 +347,8 @@ class Opti_Behavior_Tracker_Heartbeat {
 	 */
 	public function ab_test_event_count( $since ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_ab_impressions';
-		return (int) $wpdb->get_var(
+		$table = Opti_Behavior_DB::table( 'ab_impressions' );
+		return (int) Opti_Behavior_DB::db()->get_var(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Hard-coded plugin table name from $wpdb->prefix; value bound via prepare().
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE created_at >= %s", $since )
 		);
@@ -374,8 +374,8 @@ class Opti_Behavior_Tracker_Heartbeat {
 	 */
 	public function heatmap_event_count( $since ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_events';
-		return (int) $wpdb->get_var(
+		$table = Opti_Behavior_DB::table( 'events' );
+		return (int) Opti_Behavior_DB::db()->get_var(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Hard-coded plugin table name from $wpdb->prefix; value bound via prepare().
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE insert_at >= %s", $since )
 		);
@@ -395,8 +395,8 @@ class Opti_Behavior_Tracker_Heartbeat {
 	 */
 	public static function traffic_count( $since ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_pageviews';
-		return (int) $wpdb->get_var(
+		$table = Opti_Behavior_DB::table( 'pageviews' );
+		return (int) Opti_Behavior_DB::db()->get_var(
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Hard-coded plugin table name from $wpdb->prefix; value bound via prepare().
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE view_time >= %s", $since )
 		);
@@ -582,7 +582,7 @@ class Opti_Behavior_Tracker_Heartbeat {
 		$column                 = esc_sql( $column );
 		$suppress               = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Hard-coded plugin table and column names from $wpdb->prefix, escaped above; no dynamic values.
-		$last = $wpdb->get_var( "SELECT {$column} FROM {$table} ORDER BY id DESC LIMIT 1" );
+		$last = Opti_Behavior_DB::db_for( $table )->get_var( "SELECT {$column} FROM {$table} ORDER BY id DESC LIMIT 1" );
 		$wpdb->suppress_errors( $suppress );
 
 		return $last ? (string) $last : '';

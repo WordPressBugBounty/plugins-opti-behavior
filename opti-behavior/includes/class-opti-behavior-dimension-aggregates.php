@@ -101,7 +101,7 @@ class Opti_Behavior_Dimension_Aggregates {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 		}
 
-		dbDelta(
+		Opti_Behavior_DB::create_table(
 			'CREATE TABLE ' . $wpdb->prefix . self::TABLE . " (
 			id              bigint(20)  UNSIGNED NOT NULL AUTO_INCREMENT,
 			stat_date       date                 NOT NULL,
@@ -129,7 +129,7 @@ class Opti_Behavior_Dimension_Aggregates {
 	public static function table_exists() {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence check.
-		return (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', self::table() ) );
+		return (bool) Opti_Behavior_DB::db_for( self::table() )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', self::table() ) );
 	}
 
 	/**
@@ -150,9 +150,9 @@ class Opti_Behavior_Dimension_Aggregates {
 		}
 
 		$table     = self::table();
-		$sessions  = $wpdb->prefix . 'optibehavior_sessions';
-		$visitors  = $wpdb->prefix . 'optibehavior_visitors';
-		$pageviews = $wpdb->prefix . 'optibehavior_pageviews';
+		$sessions  = Opti_Behavior_DB::table( 'sessions' );
+		$visitors  = Opti_Behavior_DB::table( 'visitors' );
+		$pageviews = Opti_Behavior_DB::table( 'pageviews' );
 		$start     = $stat_date . ' 00:00:00';
 		$end       = $stat_date . ' 23:59:59';
 		$now       = current_time( 'mysql' );
@@ -160,7 +160,7 @@ class Opti_Behavior_Dimension_Aggregates {
 		// Replace the whole day atomically-enough for a nightly cron.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed plugin table; values prepared.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE stat_date = %s", $stat_date ) );
+		Opti_Behavior_DB::db_for( $table )->query( $wpdb->prepare( "DELETE FROM {$table} WHERE stat_date = %s", $stat_date ) );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 		$metric_cols = "COUNT(*) AS sessions,
@@ -260,7 +260,7 @@ class Opti_Behavior_Dimension_Aggregates {
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed plugin tables; values prepared; SELECT fragments are hard-coded literals.
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			$inserted = $wpdb->query( $wpdb->prepare( $sql, $params ) );
+			$inserted = Opti_Behavior_DB::db()->query( $wpdb->prepare( $sql, $params ) );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 			if ( is_numeric( $inserted ) && $inserted > 0 ) {
 				$rows_written += (int) $inserted;
@@ -293,7 +293,7 @@ class Opti_Behavior_Dimension_Aggregates {
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed plugin table; column allow-listed; values prepared.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db_for( $table )->get_results(
 			$wpdb->prepare(
 				"SELECT dim_value,
 					SUM({$sessions_expr}) AS sessions,
@@ -348,16 +348,16 @@ class Opti_Behavior_Dimension_Aggregates {
 			return '' === $cached ? null : $cached;
 		}
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence check.
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) ) {
 			set_transient( 'opti_behavior_raw_data_floor', '', 5 * MINUTE_IN_SECONDS );
 			return null;
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared -- Fixed plugin table name from $wpdb->prefix; no user values to bind.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$floor = $wpdb->get_var( "SELECT MIN(start_time) FROM {$sessions}" );
+		$floor = Opti_Behavior_DB::db()->get_var( "SELECT MIN(start_time) FROM {$sessions}" );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$floor = $floor ? (string) $floor : null;
 
@@ -436,18 +436,18 @@ class Opti_Behavior_Dimension_Aggregates {
 			return 0;
 		}
 
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		$table    = self::table();
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Table existence check.
-		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) ) {
+		if ( ! Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $sessions ) ) ) {
 			update_option( self::BACKFILL_FLAG_OPTION, 1, false );
 			return 0;
 		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed plugin tables; value prepared.
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$days = $wpdb->get_col(
+		$days = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT DISTINCT DATE(s.start_time) AS d
 				FROM {$sessions} s

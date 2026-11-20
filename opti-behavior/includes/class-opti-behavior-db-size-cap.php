@@ -45,11 +45,16 @@ class Opti_Behavior_DB_Size_Cap {
 	/** State option (not autoloaded). */
 	const STATE_OPTION = 'opti_behavior_db_size_cap_state';
 
-	/** Seconds a tick may spend deleting before deferring. */
+	/**
+	 * Longest round the `opti_behavior_db_size_cap_time_budget` filter may ask
+	 * for. The round itself takes its budget from
+	 * Opti_Behavior_Background_Budget (10 s by default), like the other
+	 * background jobs.
+	 */
 	const DEFAULT_TIME_BUDGET = 25;
 
-	/** DELETE batch size (same as the daily sweep). */
-	const BATCH = 10000;
+	/** DELETE batch size (same as the other background jobs). */
+	const BATCH = 1000;
 
 	/**
 	 * Whether any cap is configured.
@@ -69,8 +74,6 @@ class Opti_Behavior_DB_Size_Cap {
 	 * @return array Summary of this tick.
 	 */
 	public static function run_tick() {
-		global $wpdb;
-
 		$summary = array(
 			'enabled'       => self::is_enabled(),
 			'total_mb'      => 0.0,
@@ -97,7 +100,11 @@ class Opti_Behavior_DB_Size_Cap {
 		$summary['db_cap_mb']    = Opti_Behavior_Retention_Policy::get_db_max_mb();
 		$summary['table_cap_mb'] = Opti_Behavior_Retention_Policy::get_table_max_mb();
 
-		$deadline      = time() + max( 5, (int) apply_filters( 'opti_behavior_db_size_cap_time_budget', self::DEFAULT_TIME_BUDGET ) );
+		// Same budget as the migrations and the clean-up tasks: a short round
+		// (10 s by default), small chunks, a real pause between two of them. The
+		// old filter still works, clamped to 2-25 s by the shared helper.
+		$wanted        = (int) apply_filters( 'opti_behavior_db_size_cap_time_budget', Opti_Behavior_Background_Budget::SECONDS_DEFAULT );
+		$deadline      = Opti_Behavior_Background_Budget::deadline( $wanted );
 		$min_keep_days = max( 1, absint( apply_filters( 'opti_behavior_size_cap_min_keep_days', 7 ) ) );
 		$floor_cutoff  = gmdate( 'Y-m-d H:i:s', time() - $min_keep_days * DAY_IN_SECONDS );
 		$max_fraction  = min( 1.0, max( 0.01, (float) apply_filters( 'opti_behavior_size_cap_max_fraction', 0.25 ) ) );
@@ -106,7 +113,7 @@ class Opti_Behavior_DB_Size_Cap {
 
 		// ── Per-table caps ────────────────────────────────────────────────
 		foreach ( $sweep as $suffix => $date_col ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::table( $suffix );
 			$cap   = (float) apply_filters( 'opti_behavior_table_max_mb', $summary['table_cap_mb'], $table );
 			if ( $cap <= 0 || empty( $measure['tables'][ $table ] ) ) {
 				continue;
@@ -115,12 +122,22 @@ class Opti_Behavior_DB_Size_Cap {
 			if ( $info['mb'] <= $cap || $info['rows'] < 1 ) {
 				continue;
 			}
-			if ( time() >= $deadline ) {
+			if ( Opti_Behavior_Background_Budget::should_stop( $deadline ) ) {
 				$summary['capped'] = true;
 				break;
 			}
-			$excess_rows = (int) floor( $info['rows'] * ( 1 - $cap / $info['mb'] ) );
-			$excess_rows = min( $excess_rows, (int) floor( $info['rows'] * $max_fraction ) );
+			// OPT-3279: `$info['rows']` is the InnoDB estimate of
+			// information_schema, which can be several times the real count (on
+			// the measured install: 904 estimated for 5,167 real rows). The
+			// fraction guard is a promise to the user ("at most a quarter per
+			// run"), so it is computed on an exact COUNT — one query, only for a
+			// table that is already over its cap — and enforced as a hard row
+			// ceiling on the DELETE loop, not only through the cutoff.
+			$exact_rows  = self::count_rows( $table );
+			$rows_known  = $exact_rows > 0 ? $exact_rows : (int) $info['rows'];
+			$excess_rows = (int) floor( $rows_known * ( 1 - $cap / $info['mb'] ) );
+			$row_ceiling = max( 1, (int) floor( $rows_known * $max_fraction ) );
+			$excess_rows = min( $excess_rows, $row_ceiling );
 			if ( $excess_rows < 1 ) {
 				continue;
 			}
@@ -131,7 +148,7 @@ class Opti_Behavior_DB_Size_Cap {
 			if ( $cutoff > $floor_cutoff ) {
 				$cutoff = $floor_cutoff;
 			}
-			$deleted = self::delete_before( $table, $date_col, $cutoff, $deadline );
+			$deleted = self::delete_before( $table, $date_col, $cutoff, $deadline, $row_ceiling );
 			if ( $deleted > 0 ) {
 				$touched[]                  = $table;
 				$summary['rows_deleted']   += $deleted;
@@ -145,8 +162,9 @@ class Opti_Behavior_DB_Size_Cap {
 		}
 
 		// ── Global cap ───────────────────────────────────────────────────
-		$db_cap = (float) $summary['db_cap_mb'];
-		if ( $db_cap > 0 && $measure['total_mb'] > $db_cap && time() < $deadline ) {
+		$global_rows = 0;
+		$db_cap      = (float) $summary['db_cap_mb'];
+		if ( $db_cap > 0 && $measure['total_mb'] > $db_cap && ! Opti_Behavior_Background_Budget::should_stop( $deadline ) ) {
 			$excess_bytes = ( $measure['total_mb'] - $db_cap ) * MB_IN_BYTES;
 			$cutoff       = self::find_global_cutoff( $sweep, $measure, $excess_bytes, $floor_cutoff, $max_fraction );
 			if ( null !== $cutoff ) {
@@ -154,11 +172,12 @@ class Opti_Behavior_DB_Size_Cap {
 				$database = ( $core && method_exists( $core, 'get_database' ) ) ? $core->get_database() : null;
 				if ( $database && method_exists( $database, 'delete_raw_data_before' ) ) {
 					$deleted                   = (int) $database->delete_raw_data_before( $cutoff, 'db size cap' );
+					$global_rows               = $deleted;
 					$summary['rows_deleted']  += $deleted;
 					$summary['global_cutoff']  = $cutoff;
 					if ( $deleted > 0 ) {
 						foreach ( array_keys( $sweep ) as $suffix ) {
-							$touched[] = $wpdb->prefix . $suffix;
+							$touched[] = Opti_Behavior_DB::table( $suffix );
 						}
 					}
 				}
@@ -190,6 +209,39 @@ class Opti_Behavior_DB_Size_Cap {
 
 		self::save_state( $summary );
 
+		// One readable line per round in the Clean-up History: the rows removed
+		// per table and why the round stopped. The next round picks the work up
+		// on its own (the DELETE is by date, so replaying it is harmless).
+		$rows_by_table = array();
+		foreach ( $summary['tables'] as $table => $info ) {
+			if ( ! empty( $info['deleted'] ) ) {
+				$rows_by_table[ $table ] = (int) $info['deleted'];
+			}
+		}
+
+		$log_notes   = array();
+		$stop_reason = Opti_Behavior_Background_Budget::stop_reason( $deadline );
+		if ( '' !== $stop_reason ) {
+			$log_notes[] = 'stop_reason=' . $stop_reason;
+		}
+		if ( $global_rows > 0 ) {
+			$log_notes[] = 'global_cap_rows=' . $global_rows;
+		}
+		if ( $summary['capped'] ) {
+			$log_notes[] = 'continues=1';
+		}
+
+		Opti_Behavior_Background_Budget::log(
+			'db-size-cap',
+			$summary['note'],
+			array(
+				'status'        => $summary['capped'] ? 'partial' : 'completed',
+				'trigger'       => 'background',
+				'rows_by_table' => $rows_by_table,
+				'notes'         => $log_notes,
+			)
+		);
+
 		if ( $summary['capped'] && ! wp_next_scheduled( self::HOOK ) ) {
 			wp_schedule_single_event( time() + 5 * MINUTE_IN_SECONDS, self::HOOK );
 		}
@@ -203,20 +255,20 @@ class Opti_Behavior_DB_Size_Cap {
 	 * @return array { total_mb: float, tables: array<name, {mb, rows, avg_row_bytes}> }
 	 */
 	public static function measure() {
-		global $wpdb;
+		$db    = Opti_Behavior_DB::db();
 		$out   = array(
 			'total_mb' => 0.0,
 			'tables'   => array(),
 		);
-		$like1 = $wpdb->esc_like( $wpdb->prefix . 'optibehavior_' ) . '%';
-		$like2 = $wpdb->esc_like( $wpdb->prefix . 'opti_behavior_' ) . '%';
+		$like1 = $db->esc_like( Opti_Behavior_DB::prefix() . 'optibehavior_' ) . '%';
+		$like2 = $db->esc_like( Opti_Behavior_DB::prefix() . 'opti_behavior_' ) . '%';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
+		$rows = $db->get_results(
+			$db->prepare(
 				'SELECT TABLE_NAME AS name, TABLE_ROWS AS row_count, (DATA_LENGTH + INDEX_LENGTH) AS bytes
 				 FROM INFORMATION_SCHEMA.TABLES
 				 WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = %s AND ( TABLE_NAME LIKE %s OR TABLE_NAME LIKE %s )',
-				DB_NAME,
+				Opti_Behavior_DB::name(),
 				'BASE TABLE',
 				$like1,
 				$like2
@@ -248,9 +300,9 @@ class Opti_Behavior_DB_Size_Cap {
 	 * @return string|null
 	 */
 	private static function cutoff_at_offset( $table, $date_col, $offset ) {
-		global $wpdb;
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table / $date_col come from the hardcoded sweep map ($wpdb->prefix + fixed suffix => fixed column), never from input.
-		$value =$wpdb->get_var( $wpdb->prepare( "SELECT `{$date_col}` FROM `{$table}` WHERE `{$date_col}` IS NOT NULL ORDER BY `{$date_col}` ASC LIMIT 1 OFFSET %d", max( 0, (int) $offset ) ) );
+		$db = Opti_Behavior_DB::db_for( $table );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table / $date_col come from the hardcoded sweep map (plugin prefix + fixed suffix => fixed column), never from input.
+		$value =$db->get_var( $db->prepare( "SELECT `{$date_col}` FROM `{$table}` WHERE `{$date_col}` IS NOT NULL ORDER BY `{$date_col}` ASC LIMIT 1 OFFSET %d", max( 0, (int) $offset ) ) );
 		return $value ? (string) $value : null;
 	}
 
@@ -259,25 +311,52 @@ class Opti_Behavior_DB_Size_Cap {
 	 *
 	 * @param string $table    Full table name.
 	 * @param string $date_col Date column.
-	 * @param string $cutoff   Datetime.
-	 * @param int    $deadline Unix time budget.
+	 * @param string $cutoff      Datetime.
+	 * @param float  $deadline    Round deadline (Background_Budget microtime value).
+	 * @param int    $row_ceiling Rows this run may delete at most (0 = no ceiling).
 	 * @return int Rows deleted.
 	 */
-	private static function delete_before( $table, $date_col, $cutoff, $deadline ) {
-		global $wpdb;
-		$total = 0;
+	private static function delete_before( $table, $date_col, $cutoff, $deadline, $row_ceiling = 0 ) {
+		$db          = Opti_Behavior_DB::db_for( $table );
+		$total       = 0;
+		$row_ceiling = max( 0, (int) $row_ceiling );
 		do {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table / $date_col come from the hardcoded sweep map ($wpdb->prefix + fixed suffix => fixed column), never from input.
-			$deleted =$wpdb->query( $wpdb->prepare( "DELETE FROM `{$table}` WHERE `{$date_col}` < %s LIMIT %d", $cutoff, self::BATCH ) );
+			$batch = self::BATCH;
+			if ( $row_ceiling > 0 ) {
+				$batch = min( $batch, $row_ceiling - $total );
+				if ( $batch < 1 ) {
+					break;
+				}
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table / $date_col come from the hardcoded sweep map (plugin prefix + fixed suffix => fixed column), never from input.
+			$deleted =$db->query( $db->prepare( "DELETE FROM `{$table}` WHERE `{$date_col}` < %s LIMIT %d", $cutoff, $batch ) );
 			if ( false === $deleted ) {
 				break;
 			}
 			$total += (int) $deleted;
-			if ( (int) $deleted >= self::BATCH && time() < $deadline ) {
-				usleep( 50000 );
+			if ( (int) $deleted < $batch ) {
+				break;
 			}
-		} while ( (int) $deleted >= self::BATCH && time() < $deadline );
+			if ( Opti_Behavior_Background_Budget::should_stop( $deadline ) ) {
+				break;
+			}
+			// Give the server back to the visitors between two chunks.
+			Opti_Behavior_Background_Budget::pause();
+		} while ( true );
 		return $total;
+	}
+
+	/**
+	 * Exact row count of a table (OPT-3279: the fraction guard may not rely on
+	 * the InnoDB estimate, which can be several times off).
+	 *
+	 * @param string $table Full table name.
+	 * @return int Rows, 0 when the count fails.
+	 */
+	private static function count_rows( $table ) {
+		$db = Opti_Behavior_DB::db_for( $table );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table comes from the hardcoded sweep map (plugin prefix + fixed suffix), never from input.
+		return (int) $db->get_var( "SELECT COUNT(*) FROM `{$table}`" );
 	}
 
 	/**
@@ -292,10 +371,10 @@ class Opti_Behavior_DB_Size_Cap {
 	 * @return string|null Cutoff datetime, null when nothing can go.
 	 */
 	private static function find_global_cutoff( array $sweep, array $measure, $excess_bytes, $floor_cutoff, $max_fraction ) {
-		global $wpdb;
-		$sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$db       = Opti_Behavior_DB::db();
+		$sessions = Opti_Behavior_DB::table( 'sessions' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table name built from $wpdb->prefix; no user input.
-		$oldest =$wpdb->get_var( "SELECT MIN(start_time) FROM `{$sessions}`" );
+		$oldest =$db->get_var( "SELECT MIN(start_time) FROM `{$sessions}`" );
 		if ( ! $oldest ) {
 			return null;
 		}
@@ -305,7 +384,12 @@ class Opti_Behavior_DB_Size_Cap {
 			return null;
 		}
 		// Fraction guard: the cutoff may not pass the max_fraction-th oldest session.
-		$sessions_rows = isset( $measure['tables'][ $sessions ]['rows'] ) ? (int) $measure['tables'][ $sessions ]['rows'] : 0;
+		// OPT-3279: exact count, not the InnoDB estimate (same reason as the
+		// per-table guard above); the estimate falls back only if it fails.
+		$sessions_rows = self::count_rows( $sessions );
+		if ( $sessions_rows < 1 ) {
+			$sessions_rows = isset( $measure['tables'][ $sessions ]['rows'] ) ? (int) $measure['tables'][ $sessions ]['rows'] : 0;
+		}
 		if ( $sessions_rows > 0 ) {
 			$limit = self::cutoff_at_offset( $sessions, 'start_time', (int) floor( $sessions_rows * $max_fraction ) );
 			if ( $limit ) {
@@ -340,15 +424,15 @@ class Opti_Behavior_DB_Size_Cap {
 	 * @return float
 	 */
 	private static function estimate_bytes_before( array $sweep, array $measure, $cutoff ) {
-		global $wpdb;
+		$db    = Opti_Behavior_DB::db();
 		$bytes = 0.0;
 		foreach ( $sweep as $suffix => $date_col ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::table( $suffix );
 			if ( empty( $measure['tables'][ $table ] ) || $measure['tables'][ $table ]['rows'] < 1 ) {
 				continue;
 			}
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table / $date_col come from the hardcoded sweep map ($wpdb->prefix + fixed suffix => fixed column), never from input.
-			$n =(int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM `{$table}` WHERE `{$date_col}` < %s", $cutoff ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table / $date_col come from the hardcoded sweep map (plugin prefix + fixed suffix => fixed column), never from input.
+			$n =(int) $db->get_var( $db->prepare( "SELECT COUNT(*) FROM `{$table}` WHERE `{$date_col}` < %s", $cutoff ) );
 			$bytes += $n * (float) $measure['tables'][ $table ]['avg_row_bytes'];
 		}
 		return $bytes;

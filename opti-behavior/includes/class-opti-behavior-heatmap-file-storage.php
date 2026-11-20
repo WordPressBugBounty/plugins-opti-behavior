@@ -153,19 +153,22 @@ class Opti_Behavior_Heatmap_File_Storage {
 	 * Initialize storage directory
 	 */
 	private function init_storage_directory() {
-		$upload_dir = wp_upload_dir();
-		$this->base_dir = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
-		$this->base_url = trailingslashit( $upload_dir['baseurl'] ) . 'opti-behavior-data/';
+		// Single source of truth: the folder can be moved outside WordPress.
+		$this->base_dir = Opti_Behavior_Storage_Location::base_dir();
+		$this->base_url = Opti_Behavior_Storage_Location::base_url();
 
 		// Create base directory if it doesn't exist
 		if ( ! file_exists( $this->base_dir ) ) {
 			wp_mkdir_p( $this->base_dir );
-			
+
 			// Add .htaccess to protect data files
 			$this->create_htaccess();
-			
+
 			// Add index.php to prevent directory listing
 			$this->create_index_file();
+
+			// web.config too (IIS), done by the resolver.
+			Opti_Behavior_Storage_Location::write_protection_files( $this->base_dir );
 		}
 	}
 
@@ -1026,6 +1029,127 @@ class Opti_Behavior_Heatmap_File_Storage {
 	 * @param string $file_path Relative file path (from the database).
 	 * @return bool True when compaction should be scheduled.
 	 */
+	/**
+	 * Fold the `.oblog` sidecars of finished sessions (OPT-3279).
+	 *
+	 * The save path only queues a compaction when the sidecar passes 512 KB and
+	 * the size of its base file. A normal session ends well under that, so its
+	 * sidecar stayed uncompressed NDJSON for ever: on the measured install the
+	 * 180 leftover `.oblog` files were 25.2 MB against 13.8 MB for the 196
+	 * gzipped base files — about 45 % of the recordings folder. This sweep folds
+	 * every sidecar nothing has appended to for a while, so the bytes end up in
+	 * the compressed base file.
+	 *
+	 * Bounded: `$max_files` sidecars per run, the shared background budget stops
+	 * it on time / memory / server load, and it breathes between two files. What
+	 * it does not get to stays stale and is taken by the next run.
+	 *
+	 * @since 2026-11-11
+	 * @param float $deadline  Monotonic deadline (0 = ask the shared budget).
+	 * @param int   $max_files Sidecars folded at most (default 200).
+	 * @return array{scanned:int,compacted:int,busy:int,failed:int,bytes_before:int,bytes_after:int,complete:bool}
+	 */
+	public function compact_stale_sidecars( $deadline = 0.0, $max_files = 200 ) {
+		$stats = array(
+			'scanned'      => 0,
+			'compacted'    => 0,
+			'busy'         => 0,
+			'failed'       => 0,
+			'bytes_before' => 0,
+			'bytes_after'  => 0,
+			'complete'     => true,
+		);
+
+		$root = $this->base_dir . 'recordings';
+		if ( ! is_dir( $root ) ) {
+			return $stats;
+		}
+
+		if ( $deadline <= 0 ) {
+			$deadline = class_exists( 'Opti_Behavior_Background_Budget' )
+				? Opti_Behavior_Background_Budget::deadline()
+				: microtime( true ) + 10.0;
+		}
+
+		/**
+		 * Minutes without an append before a sidecar counts as finished.
+		 *
+		 * @since 2026-11-11
+		 * @param int $minutes Default 30.
+		 */
+		$grace = (int) apply_filters( 'opti_behavior_recording_stale_sidecar_minutes', 30 );
+		$grace = max( 1, $grace ) * MINUTE_IN_SECONDS;
+
+		/**
+		 * Smallest sidecar the stale sweep folds.
+		 *
+		 * @since 2026-11-11
+		 * @param int $bytes Default 16 KB.
+		 */
+		$min_bytes = (int) apply_filters( 'opti_behavior_recording_stale_sidecar_min_bytes', 16 * KB_IN_BYTES );
+		$max_files = max( 1, (int) $max_files );
+		$cutoff    = time() - $grace;
+		$base_len  = strlen( $this->base_dir );
+		$budget    = class_exists( 'Opti_Behavior_Background_Budget' );
+
+		$iterator = new RecursiveIteratorIterator(
+			new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ),
+			RecursiveIteratorIterator::LEAVES_ONLY
+		);
+
+		foreach ( $iterator as $file ) {
+			if ( ! $file->isFile() || self::APPEND_SUFFIX !== '.' . $file->getExtension() ) {
+				continue;
+			}
+
+			if ( $stats['compacted'] + $stats['failed'] >= $max_files
+				|| ( $budget ? Opti_Behavior_Background_Budget::should_stop( $deadline ) : microtime( true ) >= $deadline ) ) {
+				$stats['complete'] = false;
+				break;
+			}
+
+			++$stats['scanned'];
+
+			if ( (int) $file->getMTime() > $cutoff || (int) $file->getSize() < $min_bytes ) {
+				continue; // Still being appended to, or too small to be worth it.
+			}
+
+			$log_full = str_replace( '\\', '/', (string) $file->getPathname() );
+			$relative = substr( $log_full, $base_len );
+			if ( false === $relative || '' === $relative ) {
+				continue;
+			}
+			// The sidecar is "<base file>.oblog": the base path is what is left.
+			$relative = substr( $relative, 0, -strlen( self::APPEND_SUFFIX ) );
+
+			$fold = $this->compact_recording( $relative, array( 'min_bytes' => $min_bytes ) );
+			if ( ! empty( $fold['compacted'] ) ) {
+				++$stats['compacted'];
+				$stats['bytes_before'] += (int) $fold['bytes_before'];
+				$stats['bytes_after']  += (int) $fold['bytes_after'];
+			} elseif ( 'busy' === $fold['reason'] ) {
+				++$stats['busy'];
+			} else {
+				++$stats['failed'];
+			}
+
+			if ( $budget ) {
+				Opti_Behavior_Background_Budget::pause();
+			}
+		}
+
+		if ( $stats['compacted'] > 0 ) {
+			$this->log(
+				'Stale sidecar sweep: ' . $stats['compacted'] . ' folded, ' . $stats['busy'] . ' busy, '
+				. $stats['failed'] . ' refused, ' . ( $stats['bytes_before'] - $stats['bytes_after'] ) . ' bytes saved'
+				. ( $stats['complete'] ? '' : ' (budget spent, continues next run)' ),
+				'info'
+			);
+		}
+
+		return $stats;
+	}
+
 	public function should_compact_recording( $file_path ) {
 		if ( empty( $file_path ) ) {
 			return false;
@@ -1090,7 +1214,7 @@ class Opti_Behavior_Heatmap_File_Storage {
 	 * @return array array( 'compacted' => bool, 'reason' => string, 'bytes_before' => int,
 	 *               'bytes_after' => int, 'events' => int ).
 	 */
-	public function compact_recording( $file_path ) {
+	public function compact_recording( $file_path, $args = array() ) {
 		$result = array(
 			'compacted'    => false,
 			'reason'       => '',
@@ -1125,7 +1249,12 @@ class Opti_Behavior_Heatmap_File_Storage {
 
 		// Not worth the rewrite below this — a small sidecar costs nothing to
 		// merge and compacting on every tick would just churn the disk.
-		$min_bytes = (int) apply_filters( 'opti_behavior_recording_compaction_min_bytes', 512 * KB_IN_BYTES );
+		// OPT-3279: the stale-sidecar sweep passes its own (much lower) floor —
+		// on a finished session even a 100 KB uncompressed sidecar is worth
+		// folding into the gzipped base file, it will never grow again.
+		$min_bytes = isset( $args['min_bytes'] )
+			? max( 0, (int) $args['min_bytes'] )
+			: (int) apply_filters( 'opti_behavior_recording_compaction_min_bytes', 512 * KB_IN_BYTES );
 		if ( $log_size < $min_bytes ) {
 			$result['reason'] = 'below_threshold';
 			return $result;
@@ -2386,8 +2515,8 @@ class Opti_Behavior_Heatmap_File_Storage {
 		$found = array();
 		foreach ( array_chunk( array_values( array_unique( $session_ids ) ), 200 ) as $chunk ) {
 			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
-			$rows         = $wpdb->get_col( $wpdb->prepare(
-				"SELECT DISTINCT session_id FROM {$wpdb->prefix}optibehavior_recordings WHERE session_id IN ($placeholders)",
+			$rows         = Opti_Behavior_DB::db()->get_col( $wpdb->prepare(
+				"SELECT DISTINCT session_id FROM " . Opti_Behavior_DB::table( 'recordings' ) . " WHERE session_id IN ($placeholders)",
 				$chunk
 			) );
 			foreach ( (array) $rows as $sid ) {
@@ -2414,8 +2543,8 @@ class Opti_Behavior_Heatmap_File_Storage {
 		$found = array();
 		foreach ( array_chunk( array_values( array_unique( $rel_paths ) ), 200 ) as $chunk ) {
 			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
-			$rows         = $wpdb->get_col( $wpdb->prepare(
-				"SELECT DISTINCT file_path FROM {$wpdb->prefix}optibehavior_recordings WHERE file_path IN ($placeholders)",
+			$rows         = Opti_Behavior_DB::db()->get_col( $wpdb->prepare(
+				"SELECT DISTINCT file_path FROM " . Opti_Behavior_DB::table( 'recordings' ) . " WHERE file_path IN ($placeholders)",
 				$chunk
 			) );
 			foreach ( (array) $rows as $p ) {
@@ -2488,9 +2617,9 @@ class Opti_Behavior_Heatmap_File_Storage {
 
 		// If the recordings table is missing we cannot prove ANY file is
 		// row-less — refuse to nominate candidates rather than over-delete.
-		$table = $wpdb->prefix . 'optibehavior_recordings';
+		$table = Opti_Behavior_DB::table( 'recordings' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+		if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
 			$this->log( 'Orphan sweep: recordings table missing — no candidates nominated.', 'warning' );
 			return $result;
 		}
@@ -2697,7 +2826,18 @@ class Opti_Behavior_Heatmap_File_Storage {
 		}
 		$root_prefix = rtrim( $root_real, '/\\' ) . DIRECTORY_SEPARATOR;
 
+		// OPT-3278: throttle the deletions so a sweep tick never saturates the
+		// disk while visitors are being served. The tick keeps deleting what it
+		// found (its cursor has already moved past those folders), it only
+		// breathes between folders.
+		$throttle = class_exists( 'Opti_Behavior_Background_Budget' );
+		$deadline = $throttle ? Opti_Behavior_Background_Budget::deadline() : 0.0;
+
 		foreach ( $found['groups'] as $files ) {
+			if ( $throttle && ! Opti_Behavior_Background_Budget::should_stop( $deadline ) ) {
+				Opti_Behavior_Background_Budget::pause();
+			}
+
 			foreach ( $files as $f ) {
 				// Containment: never delete anything that does not resolve to a
 				// real path inside recordings/ (symlinks, traversal, races).
@@ -2757,8 +2897,8 @@ class Opti_Behavior_Heatmap_File_Storage {
 		$last_id = 0;
 
 		while ( $scanned < $max_rows ) {
-			$rows = $wpdb->get_results( $wpdb->prepare(
-				"SELECT id, file_path FROM {$wpdb->prefix}optibehavior_recordings
+			$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
+				"SELECT id, file_path FROM " . Opti_Behavior_DB::table( 'recordings' ) . "
 				 WHERE storage_type = 'file' AND file_path IS NOT NULL AND file_path != '' AND id > %d
 				 ORDER BY id ASC LIMIT 500",
 				$last_id
@@ -3137,11 +3277,11 @@ class Opti_Behavior_Heatmap_File_Storage {
 	 */
 	public function get_pages_with_heatmap_data() {
 		global $wpdb;
-		$table_name = $wpdb->prefix . 'optibehavior_heatmap_pages';
+		$table_name = Opti_Behavior_DB::table( 'heatmap_pages' );
 
 		// Check if table exists
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+		$table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
 
 		if ( ! $table_exists ) {
 			return array();
@@ -3150,7 +3290,7 @@ class Opti_Behavior_Heatmap_File_Storage {
 		// Get all pages with heatmap data from database
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			"SELECT page_id, url, click_count, move_count, scroll_count, last_data_at
 			FROM {$table_name}
 			WHERE click_count > 0 OR move_count > 0 OR scroll_count > 0

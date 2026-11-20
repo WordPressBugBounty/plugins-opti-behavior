@@ -2458,6 +2458,10 @@
 		var TABLES_TIMEOUT_MS = 30000; // OPT-2526: same limit as the Traffic widgets (OB-18)
 		var tablesRequestId = 0;       // only the latest tables request may paint
 		var $tablesBody = $('#ob-storage-tables-body');
+		// OPT-3712 point 4: folded list of the tables, built only when opened.
+		var $tablesFold = $('#ob-storage-tables-fold');
+		var pendingTablesHtml = null;
+		var pendingTablesSuffixes = null;
 		var countsDone = false;
 		var exactRows = {};   // suffix -> exact count (raw)
 		var estimateRows = {}; // suffix -> estimate (raw)
@@ -2610,6 +2614,24 @@
 			showOptiNotice(S.storageCountsFailed || 'Exact row counts could not be loaded — showing estimates (≈).', 'warning');
 		}
 
+		/** The "(34)" of the fold header. */
+		function setTablesCount(count) {
+			var text = (typeof OptiBehaviorLocale === 'object' ? OptiBehaviorLocale.number(count) : String(count));
+			$root.find('[data-ob-tables-count]').text('(' + text + ')');
+		}
+
+		/** Put the rows in the page and start the exact counts (once). */
+		function paintTables() {
+			if (pendingTablesHtml === null) { return; }
+			$tablesBody.html(pendingTablesHtml);
+			pendingTablesHtml = null;
+			refreshIcons();
+			updateRecordsTotal();
+			var suffixes = pendingTablesSuffixes || [];
+			pendingTablesSuffixes = null;
+			loadCounts(suffixes);
+		}
+
 		function loadTables() {
 			$tablesBody.html(skeletonRowsHtml(6));
 			var requestId = ++tablesRequestId;
@@ -2633,6 +2655,7 @@
 					countsDone = false;
 
 					if (!tables.length) {
+						setTablesCount(0);
 						$tablesBody.html('<tr><td colspan="6" class="ob-storage-empty">' + escapeHtml(S.storageNoTables || 'No database tables found.') + '</td></tr>');
 						setStat('records', '0');
 						return;
@@ -2650,10 +2673,16 @@
 						html += buildTableRow(table, maxSize);
 					});
 
-					$tablesBody.html(html);
-					refreshIcons();
+					// OPT-3712 point 4: the rows (and the exact COUNT(*) of
+					// each table) only reach the page when the fold opens.
+					// The KPI tiles above are already filled.
+					setTablesCount(tables.length);
+					pendingTablesHtml = html;
+					pendingTablesSuffixes = suffixes;
 					updateRecordsTotal();
-					loadCounts(suffixes);
+					if (!$tablesFold.length || $tablesFold.prop('open')) {
+						paintTables();
+					}
 				})
 				.fail(function(xhr, textStatus) {
 					if (requestId !== tablesRequestId) { return; }
@@ -2696,6 +2725,12 @@
 			filesAskedCause = false;
 			filesStep(restart ? '1' : '0');
 		}
+
+		// OPT-3795 point 8: when a move of the data folder ends, "File Storage"
+		// is measured again without reloading the page.
+		window.optiBehaviorRecalcFileStats = function() {
+			loadFiles(true);
+		};
 
 		function filesStep(restart) {
 			ajaxRequest('optibehavior_storage_stats_files', { restart: restart })
@@ -2793,6 +2828,11 @@
 			}
 		});
 
+		// OPT-3712 point 4: opening the fold builds the list and asks for the
+		// exact row counts; a "?" inside the header never toggles the fold.
+		$tablesFold.on('toggle', function() {
+			if (this.open) { paintTables(); }
+		});
 		// Fire both requests in parallel on load.
 		loadTables();
 		loadFiles();
@@ -3017,6 +3057,800 @@
 				}, 2500);
 			});
 		});
+	});
+
+	// Storage settings (OPT-3196 / OPT-3199): the fields of a mode are only
+	// shown when that mode is chosen. Without JS every block stays visible, so
+	// the forms keep working.
+	jQuery(function($) {
+		// OPT-3712 point 1: the "?" of a choice card lives inside its <label>.
+		// assets/js/tooltips.js already pins the bubble and stops the click
+		// there, so the radio does not move; nothing to add here.
+		if (!$('[data-ob-store-mode], [data-ob-store-panel]').length) {
+			return;
+		}
+
+		function syncGroup(group) {
+			var $groupModes = $('[data-ob-store-mode="' + group + '"]');
+			var chosen = $groupModes.filter(':checked').val() || '';
+
+			$groupModes.each(function() {
+				$(this).closest('.ob-store-choice').toggleClass('is-selected', this.checked);
+			});
+
+			$('[data-ob-store-reveal="' + group + '"]').each(function() {
+				if ($(this).attr('data-ob-store-mode-value') === chosen) {
+					$(this).removeAttr('hidden');
+				} else {
+					$(this).attr('hidden', 'hidden');
+				}
+			});
+
+			// OPT-3795 point 10: the words of the one primary button of the
+			// folder block say what the click will do.
+			if (group === 'folder') {
+				$('[data-ob-store-label-default]').each(function() {
+					var $btn = $(this);
+					var label = chosen === 'custom'
+						? $btn.attr('data-ob-store-label-custom')
+						: $btn.attr('data-ob-store-label-default');
+					if (label) {
+						$btn.text(label);
+					}
+				});
+			}
+		}
+
+		// Delegated: a block re-rendered by AJAX keeps every behaviour.
+		$(document).on('change', '[data-ob-store-mode]', function() {
+			syncGroup($(this).attr('data-ob-store-mode'));
+		});
+
+		// The compact "Files already recorded" radios only move the selected ring.
+		$(document).on('change', '.ob-store-choices--compact input[type="radio"]', function() {
+			var name = $(this).attr('name');
+			$('input[name="' + name + '"]').each(function() {
+				$(this).closest('.ob-store-choice').toggleClass('is-selected', this.checked);
+			});
+		});
+
+		function syncAllGroups() {
+			$.each(['folder', 'db'], function(i, group) {
+				syncGroup(group);
+			});
+		}
+
+		syncAllGroups();
+
+		/*
+		 * OPT-3795 (HX 15/11, points 6 to 10): the two storage blocks act
+		 * without ever reloading the page. Every button posts to one endpoint,
+		 * the block comes back rendered — message included, under its own
+		 * buttons — and while a move runs a poll both refreshes the figures and
+		 * pushes the job one round further, so it advances as long as the page
+		 * stays open, with or without WP-Cron.
+		 */
+		var cfg = (typeof opti_behaviorSettings !== 'undefined') ? opti_behaviorSettings : null;
+		if (!cfg || !cfg.storagePanelNonce) {
+			return;
+		}
+
+		var PANEL_STRINGS = cfg.strings || {};
+		var POLL_MS = 2500;
+		/*
+		 * One clock of its own, 2.5 s, for both blocks (Bras droit 15/11,
+		 * defect 1): the first version only armed a timeout when the block
+		 * already said "running", so a block that opened on an old "Finished",
+		 * or a job that had not flipped to "running" yet, stayed frozen until
+		 * something else (the WordPress heartbeat, every 30-70 s) refreshed the
+		 * screen. The clock ticks on its own, never on wp.heartbeat, and a
+		 * click arms a few ticks so the change is seen within 2.5 s.
+		 */
+		var pollClock = null;
+		var armedTicks = { folder: 0, db: 0 };
+		var inFlight = { folder: false, db: false };
+		/*
+		 * The round of real work (copying files, copying rows) runs in a
+		 * request of its own, next to the poll. Measured in a browser on
+		 * 15/11: when one request did both, its answer took 2.5 to 5 s, the
+		 * next tick found the block still in flight and skipped it, and the
+		 * figures only moved every 5 to 7.5 s. The repaint now stays short and
+		 * keeps the 2.5 s HX asked for, while the move keeps advancing.
+		 */
+		var workInFlight = { folder: false, db: false };
+		var ARM_TICKS = 4;
+		var lastClicked = null;
+		/*
+		 * One id per page load, sent with every request: the server re-prints
+		 * the answer of a click in the polls of THIS page only, so a page
+		 * opened later is never greeted by an old sentence (point 7).
+		 */
+		var PAGE_ID = 'p' + String(Date.now()) + String(Math.floor(Math.random() * 100000));
+
+		function panelOf(block) {
+			return $('[data-ob-store-panel="' + block + '"]').first();
+		}
+
+		function statusOf(block) {
+			return panelOf(block).attr('data-ob-store-status') || '';
+		}
+
+		function opFromButton($btn) {
+			var explicit = $btn.attr('data-ob-store-op');
+			if (explicit) {
+				return { op: explicit, direction: $btn.attr('data-ob-store-direction') || '' };
+			}
+
+			var name = $btn.attr('name') || '';
+			var value = $btn.attr('value') || '';
+
+			if (name === 'opti_behavior_storage_location_submit' || name === 'opti_behavior_db_location_submit') {
+				return { op: 'save', direction: '' };
+			}
+			if (name === 'opti_behavior_db_location_test') {
+				return { op: 'test', direction: '' };
+			}
+			if (name === 'opti_behavior_storage_migration_action' || name === 'opti_behavior_db_migration_action') {
+				return { op: value, direction: '' };
+			}
+
+			return null;
+		}
+
+		/*
+		 * OPT-3870: a block is repainted every 2.5 s, and a click that lands
+		 * while the node is being replaced is lost (seen in the browser: the
+		 * button went away under the pointer between mousedown and mouseup).
+		 * While a mouse button is held down on a block, the repaint waits.
+		 */
+		var pressedOn = null;
+		$(document).on('mousedown', '[data-ob-store-panel]', function() {
+			pressedOn = $(this).attr('data-ob-store-panel') || null;
+		});
+		/*
+		 * OPT-3908 (defect HX saw on stag, 17/11): a poll must not undo a
+		 * choice that is not saved yet. As soon as the owner touches a control
+		 * of a block — the "Custom folder" radio, the path, the database name —
+		 * that block is "dirty" and keeps its form as it is until the owner's
+		 * next click (save, start, pause) answers with a fresh panel.
+		 */
+		var dirty = { folder: false, db: false };
+		$(document).on('input change', '[data-ob-store-panel] input, [data-ob-store-panel] select, [data-ob-store-panel] textarea', function() {
+			var dirtyBlock = $(this).closest('[data-ob-store-panel]').attr('data-ob-store-panel');
+			if (dirtyBlock && Object.prototype.hasOwnProperty.call(dirty, dirtyBlock)) {
+				dirty[dirtyBlock] = true;
+			}
+		});
+
+		$(document).on('mouseup dragend', function() {
+			pressedOn = null;
+		});
+
+		/*
+		 * A poll must never wipe what the owner is TYPING in that block — and
+		 * nothing else (OPT-3870, the defect HX saw on stag): the first version
+		 * refused to repaint whenever any INPUT / SELECT inside the block had
+		 * the focus, and a click on Pause or on a speed radio leaves the focus
+		 * on that radio. From then on every poll only updated the status
+		 * attribute, so the bar stayed on "0% done" until the page was
+		 * reloaded. Radios, checkboxes and buttons hold nothing to lose.
+		 */
+		var TYPED_IN = /^(text|search|url|tel|email|password|number|)$/;
+		function isTypingIn($panel) {
+			var el = document.activeElement;
+			if (!el || !$panel.length) {
+				return false;
+			}
+
+			var tag = el.tagName || '';
+			if ('TEXTAREA' !== tag && 'INPUT' !== tag) {
+				return false;
+			}
+			if ('INPUT' === tag && !TYPED_IN.test((el.getAttribute('type') || '').toLowerCase())) {
+				return false;
+			}
+
+			return $.contains($panel.get(0), el);
+		}
+
+		function refreshIcons($panel) {
+			if (window.lucide && typeof window.lucide.createIcons === 'function') {
+				try {
+					window.lucide.createIcons();
+				} catch (e) {}
+			}
+			if (typeof window.reinitSmartTooltips === 'function') {
+				try {
+					window.reinitSmartTooltips();
+				} catch (e) {}
+			}
+			if ($panel && $panel.length) {
+				$panel.attr('tabindex', '-1');
+			}
+		}
+
+		/*
+		 * OPT-3870: a block whose repaint is held back (typing, mouse down)
+		 * still has to show the figures of a running job. After HOLD_MAX_MS the
+		 * poll repaints it and puts the typed fields — and the focus — back.
+		 */
+		var lastPaint = { folder: 0, db: 0 };
+		var HOLD_MAX_MS = 12000;
+
+		/*
+		 * OPT-3908: a poll repaints the LIVE parts of a block only — the state
+		 * pill, the bar, the figures, the buttons of the move — never the form
+		 * where the owner chooses the folder or types the database name. The
+		 * server prints those parts inside `[data-ob-store-live]` wrappers, so
+		 * each one is swapped in place and everything else is left alone.
+		 *
+		 * Returns true when at least one live part was found and swapped.
+		 */
+		function paintLive(block, html, previousStatus) {
+			var $panel = panelOf(block);
+			if (!$panel.length || !html) {
+				return false;
+			}
+
+			var $fetched = $('<div></div>').html(html);
+			var $source = $fetched.find('[data-ob-store-panel="' + block + '"]').first();
+			if (!$source.length) {
+				$source = $fetched;
+			}
+
+			var $zones = $panel.find('[data-ob-store-live]');
+			if (!$zones.length) {
+				return false;
+			}
+
+			var swapped = false;
+			$zones.each(function() {
+				var $zone = $(this);
+				var key = $zone.attr('data-ob-store-live');
+				var $fresh = $source.find('[data-ob-store-live="' + key + '"]').first();
+				if (!key || !$fresh.length) {
+					return;
+				}
+
+				// The move bar has controls of its own (the speed radios, in a
+				// fold): what the owner opened or picked there is put back.
+				var folds = [];
+				$zone.find('details').each(function() {
+					folds.push(!!this.open);
+				});
+				var picked = [];
+				$zone.find('input[type="radio"], input[type="checkbox"]').each(function() {
+					if (this.name) {
+						picked.push({ name: this.name, value: this.value, checked: !!this.checked });
+					}
+				});
+
+				$zone.html($fresh.html());
+				swapped = true;
+
+				$zone.find('details').each(function(i) {
+					if (i < folds.length) {
+						this.open = folds[i];
+					}
+				});
+				if (dirty[block]) {
+					$.each(picked, function(i, control) {
+						$zone.find('[name="' + control.name + '"]').filter(function() {
+							return this.value === control.value;
+						}).prop('checked', control.checked);
+					});
+				}
+			});
+
+			if (!swapped) {
+				return false;
+			}
+
+			$panel.attr('data-ob-store-status', $source.attr('data-ob-store-status') || '');
+			lastPaint[block] = Date.now();
+			refreshIcons($panel);
+			syncAllGroups();
+
+			// Point 8 of OPT-3795: the move just ended = "File Storage" is
+			// measured again, still without a reload.
+			if ('folder' === block && 'done' === statusOf(block) && 'running' === previousStatus
+				&& typeof window.optiBehaviorRecalcFileStats === 'function') {
+				window.optiBehaviorRecalcFileStats();
+			}
+
+			return true;
+		}
+
+		function paintPanelKeepingTyping(block, html, previousStatus) {
+			var $panel = panelOf(block);
+			var typed = [];
+			var focused = '';
+			var caret = null;
+
+			$panel.find('input, select, textarea').each(function() {
+				var name = this.name || '';
+				if (!name || 'radio' === this.type || 'checkbox' === this.type) {
+					return;
+				}
+				typed.push({ name: name, value: $(this).val() });
+				if (this === document.activeElement) {
+					focused = name;
+					caret = (typeof this.selectionStart === 'number') ? this.selectionStart : null;
+				}
+			});
+
+			paintPanel(block, html, previousStatus);
+
+			var $fresh = panelOf(block);
+			$.each(typed, function(i, field) {
+				$fresh.find('[name="' + field.name + '"]').val(field.value);
+			});
+
+			if (focused) {
+				var $back = $fresh.find('[name="' + focused + '"]').first();
+				if ($back.length) {
+					$back.trigger('focus');
+					if (null !== caret && $back.get(0).setSelectionRange) {
+						try {
+							$back.get(0).setSelectionRange(caret, caret);
+						} catch (e) {}
+					}
+				}
+			}
+		}
+
+		function paintPanel(block, html, previousStatus) {
+			var $panel = panelOf(block);
+			if (!$panel.length || !html) {
+				return;
+			}
+
+			// Point 6: the owner must not lose their place. Replacing a block
+			// changes its height, and the browser scrolls when the node that
+			// had the focus disappears: the position is put back by hand.
+			var scrollY = window.scrollY || window.pageYOffset || 0;
+
+			$panel.replaceWith(html);
+			lastPaint[block] = Date.now();
+			// A whole block printed again = the server's answer to a click of
+			// the owner: nothing of theirs is waiting any more (OPT-3908).
+			dirty[block] = false;
+			var $fresh = panelOf(block);
+			refreshIcons($fresh);
+			syncAllGroups();
+
+			if (Math.abs((window.scrollY || window.pageYOffset || 0) - scrollY) > 2) {
+				window.scrollTo(0, scrollY);
+			}
+
+			// Point 8: the move just ended = "File Storage" is measured again,
+			// still without a reload.
+			var status = $fresh.attr('data-ob-store-status') || '';
+			if (block === 'folder' && status === 'done' && previousStatus === 'running'
+				&& typeof window.optiBehaviorRecalcFileStats === 'function') {
+				window.optiBehaviorRecalcFileStats();
+			}
+
+			scheduledPoll(block);
+		}
+
+		function showPanelError(block, message) {
+			var $panel = panelOf(block);
+			if (!$panel.length) {
+				return;
+			}
+			$panel.find('.ob-store-panel-error').remove();
+			$('<div class="ob-store-result is-error ob-store-panel-error" role="alert"><p></p></div>')
+				.find('p').text(message).end()
+				.appendTo($panel);
+		}
+
+		function request(block, op, direction, $form, $btn) {
+			var data = {
+				action: 'opti_behavior_storage_panel',
+				nonce: cfg.storagePanelNonce,
+				ob_block: block,
+				ob_op: op,
+				ob_page: PAGE_ID,
+				ob_direction: direction || ''
+			};
+
+			if ($form && $form.length) {
+				$.each($form.serializeArray(), function(i, field) {
+					data[field.name] = field.value;
+				});
+			}
+			if ($btn && $btn.length && $btn.attr('name')) {
+				data[$btn.attr('name')] = $btn.attr('value') || '1';
+			}
+
+			var previousStatus = statusOf(block);
+			var $panel = panelOf(block);
+			var restore = null;
+
+			if ($btn && $btn.length) {
+				restore = $btn.text();
+				$btn.prop('disabled', true).text(PANEL_STRINGS.storagePanelBusy || 'Working…');
+			}
+			$panel.addClass('is-ob-store-busy');
+
+			return $.post(cfg.ajaxUrl, data)
+				.done(function(response) {
+					if (!response || !response.success || !response.data) {
+						showPanelError(block, (response && response.data && response.data.message)
+							|| PANEL_STRINGS.storagePanelFailed
+							|| 'The request did not go through.');
+						if ($btn && $btn.length && restore !== null) {
+							$btn.prop('disabled', false).text(restore);
+						}
+						$panel.removeClass('is-ob-store-busy');
+						return;
+					}
+					paintPanel(block, response.data.html, previousStatus);
+				})
+				.fail(function() {
+					showPanelError(block, PANEL_STRINGS.storagePanelFailed || 'The request did not go through.');
+					if ($btn && $btn.length && restore !== null) {
+						$btn.prop('disabled', false).text(restore);
+					}
+					$panel.removeClass('is-ob-store-busy');
+				});
+		}
+
+		function poll(block) {
+			var $panel = panelOf(block);
+			if (!$panel.length || inFlight[block]) {
+				return;
+			}
+
+			var previousStatus = statusOf(block);
+			inFlight[block] = true;
+
+			$.post(cfg.ajaxUrl, {
+				action: 'opti_behavior_storage_panel',
+				nonce: cfg.storagePanelNonce,
+				ob_block: block,
+				ob_op: 'poll',
+				ob_page: PAGE_ID
+			}).done(function(response) {
+				inFlight[block] = false;
+				if (!response || !response.success || !response.data) {
+					return;
+				}
+				var status = response.data.status || '';
+
+				// OPT-3908: a poll never replaces the whole block any more. It
+				// repaints the live parts (bar, figures, state) and leaves the
+				// form — radios, folder path, database name — untouched. The
+				// owner's unsaved work can no longer be wiped 1.5 s later.
+				var held = isTypingIn(panelOf(block)) || pressedOn === block || dirty[block];
+				if (held && (Date.now() - (lastPaint[block] || 0)) < HOLD_MAX_MS) {
+					panelOf(block).attr('data-ob-store-status', status);
+					armAfterPoll(block, status);
+					return;
+				}
+
+				if (paintLive(block, response.data.html, previousStatus)) {
+					armAfterPoll(block, status);
+					return;
+				}
+
+				// No live wrapper in this block (an older markup): the old
+				// behaviour, which at least keeps what is being typed.
+				if (held) {
+					paintPanelKeepingTyping(block, response.data.html, previousStatus);
+				} else {
+					paintPanel(block, response.data.html, previousStatus);
+				}
+				armAfterPoll(block, status);
+			}).fail(function() {
+				inFlight[block] = false;
+			});
+		}
+
+		// A click (or a repaint) arms the clock: the next ticks run even before
+		// the block says "running", so a start is followed within 2.5 s.
+		function scheduledPoll(block) {
+			armedTicks[block] = ARM_TICKS;
+			startPollClock();
+		}
+
+		/*
+		 * OPT-3908: the clock only follows a job that really moves. A poll that
+		 * answers anything else than "running" (idle, paused, done, cancelled,
+		 * error) disarms the block, so a screen at rest stops asking the server
+		 * — and stops repainting anything at all. The next click re-arms it.
+		 */
+		function armAfterPoll(block, status) {
+			if ('running' !== status) {
+				armedTicks[block] = 0;
+			}
+		}
+
+		function shouldPoll(block) {
+			if (!panelOf(block).length) {
+				return false;
+			}
+			if (statusOf(block) === 'running') {
+				return true;
+			}
+
+			return armedTicks[block] > 0;
+		}
+
+		// One round of the job, in its own request: the answer is thrown away,
+		// the next poll shows what it did.
+		function work(block) {
+			if (workInFlight[block] || statusOf(block) !== 'running') {
+				return;
+			}
+
+			workInFlight[block] = true;
+			$.post(cfg.ajaxUrl, {
+				action: 'opti_behavior_storage_panel',
+				nonce: cfg.storagePanelNonce,
+				ob_block: block,
+				ob_op: 'work',
+				ob_page: PAGE_ID
+			}).always(function() {
+				workInFlight[block] = false;
+			});
+		}
+
+		function pollTick() {
+			var asked = 0;
+			$.each(['folder', 'db'], function(i, block) {
+				var want = shouldPoll(block);
+				if (armedTicks[block] > 0) {
+					armedTicks[block]--;
+				}
+				if (want) {
+					asked++;
+					poll(block);
+					work(block);
+				}
+			});
+
+			// OPT-3908: nothing to follow any more = no clock at all, instead of
+			// two admin-ajax calls every 2.5 s on a screen that is at rest.
+			if (!asked && pollClock) {
+				clearInterval(pollClock);
+				pollClock = null;
+			}
+		}
+
+		function startPollClock() {
+			if (pollClock) {
+				return;
+			}
+			pollClock = setInterval(pollTick, POLL_MS);
+		}
+
+		$(document).on('mousedown keydown', '[data-ob-store-panel] button[type="submit"]', function() {
+			lastClicked = this;
+		});
+
+		$(document).on('submit', '[data-ob-store-panel] form', function(e) {
+			var $form = $(this);
+			var $panel = $form.closest('[data-ob-store-panel]');
+			var block = $panel.attr('data-ob-store-panel');
+			var submitter = (e.originalEvent && e.originalEvent.submitter) || lastClicked;
+			lastClicked = null;
+
+			if (!block || !submitter || !$.contains(this, submitter)) {
+				return;
+			}
+
+			var $btn = $(submitter);
+			var asked = opFromButton($btn);
+			if (!asked || !asked.op) {
+				// Unknown button: leave the plain form post alone.
+				return;
+			}
+
+			e.preventDefault();
+			request(block, asked.op, asked.direction, $form, $btn);
+		});
+
+		// A move already running when the page opens keeps moving (point 8).
+		$.each(['folder', 'db'], function(i, block) {
+			if (panelOf(block).length) {
+				scheduledPoll(block);
+			}
+		});
+
+		/*
+		 * OPT-3721 — "Give deleted space back to the disk" card. The three
+		 * endpoints (status / start / cancel) only read and queue: the rebuild
+		 * itself runs in the background, so this controller starts it, stops
+		 * what has not started yet, and follows the pass without reloading.
+		 */
+		var RECLAIM_MS = 5000;
+		var reclaimClock = null;
+		var reclaimBusy = false;
+
+		function reclaimCard() {
+			return $('[data-ob-reclaim]').first();
+		}
+
+		function reclaimSay(message, isError) {
+			var $card = reclaimCard();
+			var $box = $card.find('[data-ob-reclaim-msg]');
+			if (!$box.length) {
+				return;
+			}
+			$box.toggleClass('is-error', !!isError).toggleClass('is-ok', !isError);
+			$box.find('[data-ob-reclaim-msg-text]').text(message || '');
+			$box.prop('hidden', !message);
+		}
+
+		function reclaimNumber(value) {
+			if (window.OptiBehaviorLocale && typeof window.OptiBehaviorLocale.number === 'function') {
+				return window.OptiBehaviorLocale.number(value);
+			}
+			return String(value);
+		}
+
+		/*
+		 * OPT-3724 — progress of the pass, table by table, in the block
+		 * [data-ob-reclaim-run] (same shape as the folder / table move block).
+		 * The sentences are printed by PHP in data-tpl-* so nothing new has to
+		 * be translated on the JS side.
+		 */
+		function reclaimProgress(data) {
+			var $run = reclaimCard().find('[data-ob-reclaim-run]');
+			if (!$run.length) {
+				return;
+			}
+
+			var running = data.running || '';
+			// The start answer names the tables it queued, the status answer the
+			// ones still waiting: both feed the same progress block.
+			var queue = data.queue || data.queued || [];
+			var left = queue.length;
+			var remaining = left + (running ? 1 : 0);
+
+			var $total = $run.find('[data-ob-reclaim-total-tables]');
+			var total = parseInt($total.attr('data-ob-count') || '0', 10) || 0;
+			if (remaining > total) {
+				total = remaining;
+			}
+			$total.attr('data-ob-count', total).text(reclaimNumber(total));
+			$run.find('[data-ob-reclaim-left]').text(reclaimNumber(left));
+
+			var done = total > 0 ? total - remaining : 0;
+			var pct = total > 0 ? Math.round((done / total) * 100) : 0;
+			$run.find('[data-ob-reclaim-bar]').css('width', pct + '%');
+
+			var $step = $run.find('[data-ob-reclaim-step]');
+			if (running) {
+				$step.text(($step.attr('data-tpl-table') || '%s').replace('%s', running));
+			} else {
+				$step.text($step.attr('data-tpl-wait') || '');
+			}
+
+			$run.find('[data-ob-reclaim-pill]')
+				.toggleClass('is-running', !!running)
+				.toggleClass('is-queued', !running);
+			$run.prop('hidden', remaining === 0);
+		}
+
+		function reclaimPaint(data) {
+			var $card = reclaimCard();
+			if (!$card.length || !data) {
+				return;
+			}
+
+			var running = data.running || '';
+			// The start answer names the tables it queued, the status answer the
+			// ones still waiting: both feed the same progress block.
+			var queue = data.queue || data.queued || [];
+			var busy = !!running || queue.length > 0;
+			$card.attr('data-ob-reclaim-status', busy ? 'running' : '');
+			$card.find('[data-ob-reclaim-start]').prop('disabled', busy);
+			$card.find('[data-ob-reclaim-why]').prop('hidden', busy);
+			reclaimProgress(data);
+
+			if (running) {
+				var tpl = PANEL_STRINGS.reclaimRunning || 'Rebuilding %s…';
+				reclaimSay(tpl.replace('%s', running), false);
+			} else if (queue.length) {
+				reclaimSay(PANEL_STRINGS.reclaimQueued || '', false);
+			}
+
+			if (!busy && reclaimClock) {
+				// The pass is over: the figures of the card are rendered by
+				// PHP, so one plain reload of this screen shows the new sizes.
+				clearInterval(reclaimClock);
+				reclaimClock = null;
+			}
+		}
+
+		function reclaimFollow() {
+			if (reclaimClock) {
+				return;
+			}
+			reclaimClock = setInterval(function() {
+				if (reclaimBusy || !reclaimCard().length) {
+					return;
+				}
+				reclaimBusy = true;
+				$.post(cfg.ajaxUrl, {
+					action: 'opti_behavior_reclaim_space_status',
+					nonce: cfg.reclaimNonce
+				}).done(function(response) {
+					reclaimBusy = false;
+					if (response && response.success) {
+						reclaimPaint(response.data);
+					}
+				}).fail(function() {
+					reclaimBusy = false;
+				});
+			}, RECLAIM_MS);
+		}
+
+		function reclaimAsk(action, $btn) {
+			var $card = reclaimCard();
+			if (!$card.length || !cfg.reclaimNonce) {
+				return;
+			}
+
+			var restore = $btn && $btn.length ? $btn.text() : null;
+			if ($btn && $btn.length) {
+				$btn.prop('disabled', true).text(PANEL_STRINGS.reclaimWorking || 'Starting…');
+			}
+
+			$.post(cfg.ajaxUrl, {
+				action: action,
+				nonce: cfg.reclaimNonce,
+				tables: '',
+				disk_ack: $card.find('[data-ob-reclaim-ack]').prop('checked') ? '1' : ''
+			}).done(function(response) {
+				if ($btn && $btn.length && restore !== null) {
+					$btn.text(restore).prop('disabled', false);
+				}
+				if (!response || !response.success) {
+					reclaimSay((response && response.data && response.data.message)
+						|| PANEL_STRINGS.reclaimFailed
+						|| 'The request did not go through.', true);
+					return;
+				}
+
+				var data = response.data || {};
+				if (action === 'opti_behavior_reclaim_space_cancel') {
+					reclaimSay(PANEL_STRINGS.reclaimStopped || '', false);
+				} else if (data.message) {
+					reclaimSay(data.message, false);
+				} else if (!data.queued || !data.queued.length) {
+					reclaimSay(PANEL_STRINGS.reclaimNothing || '', false);
+				} else {
+					reclaimSay(PANEL_STRINGS.reclaimQueued || '', false);
+				}
+
+				reclaimPaint(data);
+				reclaimFollow();
+			}).fail(function() {
+				if ($btn && $btn.length && restore !== null) {
+					$btn.text(restore).prop('disabled', false);
+				}
+				reclaimSay(PANEL_STRINGS.reclaimFailed || 'The request did not go through.', true);
+			});
+		}
+
+		$(document).on('click', '[data-ob-reclaim-start]', function(e) {
+			e.preventDefault();
+			reclaimAsk('opti_behavior_reclaim_space_start', $(this));
+		});
+
+		$(document).on('click', '[data-ob-reclaim-cancel]', function(e) {
+			e.preventDefault();
+			reclaimAsk('opti_behavior_reclaim_space_cancel', $(this));
+		});
+
+		// A rebuild still going when the page opens is followed at once.
+		if (reclaimCard().attr('data-ob-reclaim-status') === 'running') {
+			reclaimFollow();
+		}
 	});
 
 })();

@@ -87,6 +87,28 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	const MAX_SCHEDULED_ROWS_PER_RUN = 50000;
 
 	/**
+	 * Rows removed by a single retention DELETE (OPT-3278).
+	 *
+	 * 5 000 rows per statement held InnoDB row locks long enough to be felt by
+	 * visitors on a 3 GB database; 1 000 keeps every statement short. Between
+	 * two statements the background budget sleeps, and the round stops as soon
+	 * as the budget says so (time, memory, server load), leftovers going to the
+	 * next tick.
+	 *
+	 * @since 2026-11-11
+	 * @var int
+	 */
+	const PRUNE_DELETE_BATCH = 1000;
+
+	/**
+	 * Largest table (bytes) a cron run may OPTIMIZE on its own (OPT-3278).
+	 *
+	 * @since 2026-11-11
+	 * @var int
+	 */
+	const AUTO_OPTIMIZE_MAX_BYTES = 268435456; // 256 MB.
+
+	/**
 	 * Last cascade-deletion detail report.
 	 *
 	 * @since 1.2.7
@@ -110,6 +132,16 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 * @var int
 	 */
 	const CLEANUP_LOG_LIMIT = 50;
+
+	/**
+	 * Maximum entries ONE task type may keep when other types are present
+	 * (OPT-3700). A retention purge of 42 turns used to leave only 8 lines to
+	 * every other task; a type that is alone still fills CLEANUP_LOG_LIMIT.
+	 *
+	 * @since 1.11.2
+	 * @var int
+	 */
+	const CLEANUP_LOG_TYPE_LIMIT = 20;
 
 	/**
 	 * Grace (seconds) under the configured cadence before a scheduled run is
@@ -199,6 +231,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			'min_page_views',
 			'bounce_age_days',
 			'single_visit_age_days',
+			'scheduled_min_age_days',
 		);
 		$boolean_keys = array(
 			'bounce_only',
@@ -380,7 +413,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function count_sessions_by_conditions( $conditions ) {
 		global $wpdb;
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 
 		$where_clauses = $this->build_session_condition_clauses( $conditions );
 		if ( empty( $where_clauses ) ) {
@@ -388,7 +421,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$where_sql = implode( ' OR ', $where_clauses );
-		$count     = $wpdb->get_var( "SELECT COUNT(*) FROM " . $sessions_table . " WHERE " . $where_sql );
+		$count     = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . $sessions_table . " WHERE " . $where_sql );
 
 		return absint( $count );
 	}
@@ -417,12 +450,12 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function count_bot_records_breakdown() {
 		global $wpdb;
-		$sessions_table   = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$bot_visits_table = esc_sql( $wpdb->prefix . 'optibehavior_bot_visits' );
+		$sessions_table   = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$bot_visits_table = esc_sql( Opti_Behavior_DB::table( 'bot_visits' ) );
 		$traffic_types    = $this->get_bot_cleanup_traffic_types();
 		$placeholders     = implode( ',', array_fill( 0, count( $traffic_types ), '%s' ) );
 
-		$session_count = $wpdb->get_var(
+		$session_count = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*) FROM " . $sessions_table . " WHERE traffic_type IN (" . $placeholders . ")",
 				...$traffic_types
@@ -431,7 +464,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 
 		$bot_count = 0;
 		if ( $this->table_exists( 'optibehavior_bot_visits' ) ) {
-			$bot_count = $wpdb->get_var( "SELECT COUNT(*) FROM " . $bot_visits_table );
+			$bot_count = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . $bot_visits_table );
 		}
 
 		return array(
@@ -452,7 +485,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function get_matching_session_ids( $conditions, $limit = self::DEFAULT_BATCH_SIZE, $offset = 0 ) {
 		global $wpdb;
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 
 		$where_clauses = $this->build_session_condition_clauses( $conditions );
 		if ( empty( $where_clauses ) ) {
@@ -460,7 +493,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$where_sql = implode( ' OR ', $where_clauses );
-		$ids       = $wpdb->get_col(
+		$ids       = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT id FROM " . $sessions_table . " WHERE " . $where_sql . " LIMIT %d OFFSET %d",
 				absint( $limit ),
@@ -486,7 +519,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function count_non_spam_sessions_by_conditions( $conditions ) {
 		global $wpdb;
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 
 		$where_clauses = $this->build_session_condition_clauses( $conditions );
 		if ( empty( $where_clauses ) ) {
@@ -495,7 +528,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 
 		$where_sql = '(' . implode( ' OR ', $where_clauses ) . ') AND ' . $this->build_spam_traffic_clause( true );
 
-		$count = $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $sessions_table . ' WHERE ' . $where_sql );
+		$count = Opti_Behavior_DB::db()->get_var( 'SELECT COUNT(*) FROM ' . $sessions_table . ' WHERE ' . $where_sql );
 
 		return absint( $count );
 	}
@@ -511,7 +544,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function get_matching_non_spam_session_ids( $conditions, $limit = self::DEFAULT_BATCH_SIZE, $offset = 0 ) {
 		global $wpdb;
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 
 		$where_clauses = $this->build_session_condition_clauses( $conditions );
 		if ( empty( $where_clauses ) ) {
@@ -520,7 +553,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 
 		$where_sql = '(' . implode( ' OR ', $where_clauses ) . ') AND ' . $this->build_spam_traffic_clause( true );
 
-		$ids = $wpdb->get_col(
+		$ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				'SELECT id FROM ' . $sessions_table . ' WHERE ' . $where_sql . ' LIMIT %d OFFSET %d',
 				absint( $limit ),
@@ -569,7 +602,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		$inactive_days = isset( $conditions['inactive_visitor_days'] ) ? $conditions['inactive_visitor_days'] : 0;
 		if ( $inactive_days > 0 ) {
 			$cutoff         = gmdate( 'Y-m-d H:i:s', time() - ( $inactive_days * DAY_IN_SECONDS ) );
-			$visitors_table = esc_sql( $wpdb->prefix . 'optibehavior_visitors' );
+			$visitors_table = esc_sql( Opti_Behavior_DB::table( 'visitors' ) );
 			$clauses['inactive_visitor_days'] = $wpdb->prepare(
 				"visitor_id IN (SELECT id FROM " . $visitors_table . " WHERE last_visit < %s)",
 				$cutoff
@@ -641,14 +674,72 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		if ( $single_visit ) {
 			$age_days       = isset( $conditions['single_visit_age_days'] ) ? $conditions['single_visit_age_days'] : 30;
 			$cutoff         = gmdate( 'Y-m-d H:i:s', time() - ( $age_days * DAY_IN_SECONDS ) );
-			$visitors_table = esc_sql( $wpdb->prefix . 'optibehavior_visitors' );
+			$visitors_table = esc_sql( Opti_Behavior_DB::table( 'visitors' ) );
 			$clauses['single_visit_only'] = $wpdb->prepare(
 				"visitor_id IN (SELECT id FROM " . $visitors_table . " WHERE visit_count = 1 AND last_visit < %s)",
 				$cutoff
 			);
 		}
 
+		// 2026-11-15 data-loss fix (OPT-3790): three rules carried no age guard
+		// at all (`include_spam_traffic`, `max_events`, `min_page_views`), so an
+		// automatic run deleted sessions — and, by cascade, their raw page views,
+		// events and recordings — minutes after they were recorded. When the
+		// caller asks for an age floor, EVERY rule is ANDed with it, so no rule
+		// combination can reach inside the protected window.
+		$protected_age_days = isset( $conditions['scheduled_min_age_days'] ) ? absint( $conditions['scheduled_min_age_days'] ) : 0;
+		if ( $protected_age_days > 0 && ! empty( $clauses ) ) {
+			// `start_time` is written with current_time( 'mysql' ) (site-local),
+			// so the cutoff is formatted site-local too (as in the retention prune).
+			$floor_cutoff = wp_date( 'Y-m-d H:i:s', time() - ( $protected_age_days * DAY_IN_SECONDS ) );
+			$floor_clause = $wpdb->prepare( ' AND start_time < %s', $floor_cutoff );
+
+			foreach ( $clauses as $key => $clause ) {
+				$clauses[ $key ] = '(' . $clause . $floor_clause . ')';
+			}
+		}
+
 		return $clauses;
+	}
+
+	/**
+	 * Age floor the AUTOMATIC (cron) conditional cleanup may never cross.
+	 *
+	 * The scheduled run is unattended and, on installs migrated from the old
+	 * default settings, it runs with rules the site owner never chose. It must
+	 * therefore stay outside the raw-data retention window the owner was
+	 * promised: nothing newer than that window is deleted in the background.
+	 * The Manual Cleanup card (preview → confirm) is unaffected — there the
+	 * owner sees the exact match count and clicks.
+	 *
+	 * 0 days of retention means "keep raw data forever", which cannot be used
+	 * as a floor, so the shipped default window is used instead.
+	 *
+	 * @since 2026-11-15 (OPT-3790)
+	 * @return int Days; always 1 or more.
+	 */
+	public function scheduled_protected_age_days() {
+		$days = 0;
+		if ( class_exists( 'Opti_Behavior_Retention_Policy' ) ) {
+			$days = absint( Opti_Behavior_Retention_Policy::get_raw_retention_days() );
+			if ( 0 === $days ) {
+				$days = absint( Opti_Behavior_Retention_Policy::DEFAULT_RAW_RETENTION_DAYS );
+			}
+		}
+
+		if ( $days < 1 ) {
+			$days = 365;
+		}
+
+		/**
+		 * Days of recent data the automatic conditional cleanup must never delete.
+		 *
+		 * @since 2026-11-15
+		 * @param int $days Default: the raw-data retention window.
+		 */
+		$days = absint( apply_filters( 'opti_behavior_scheduled_cleanup_protected_age_days', $days ) );
+
+		return max( 1, $days );
 	}
 
 	/**
@@ -684,7 +775,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function count_sessions_per_condition( $conditions ) {
 		global $wpdb;
-		$sessions_table  = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table  = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 		$labeled_clauses = $this->build_labeled_session_condition_clauses( $conditions );
 		$labels          = self::get_condition_labels();
 		$counts          = array();
@@ -692,7 +783,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		foreach ( $labeled_clauses as $key => $clause ) {
 			$label            = isset( $labels[ $key ] ) ? $labels[ $key ] : $key;
 			$counts[ $label ] = absint(
-				$wpdb->get_var( "SELECT COUNT(*) FROM " . $sessions_table . " WHERE " . $clause )
+				Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . $sessions_table . " WHERE " . $clause )
 			);
 		}
 
@@ -729,7 +820,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			);
 		}
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 		$where_sql      = implode( ' OR ', $where_clauses );
 		$session_sql    = "SELECT id FROM " . $sessions_table . " WHERE " . $where_sql;
 		$sessions_count = $this->count_sessions_by_conditions( $conditions );
@@ -743,15 +834,15 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			}
 
 			$table = esc_sql( $wpdb->prefix . $table_suffix );
-			$count = $wpdb->get_var( "SELECT COUNT(*) FROM " . $table . " WHERE " . esc_sql( $column ) . " IN (" . $session_sql . ")" );
+			$count = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . $table . " WHERE " . esc_sql( $column ) . " IN (" . $session_sql . ")" );
 			$rows_by_table[ $table_suffix ] = absint( $count );
 		}
 
 		$recording_files = 0;
 		if ( $this->table_exists( 'optibehavior_recordings' ) ) {
-			$recordings_table = esc_sql( $wpdb->prefix . 'optibehavior_recordings' );
+			$recordings_table = esc_sql( Opti_Behavior_DB::table( 'recordings' ) );
 			$recording_files  = absint(
-				$wpdb->get_var(
+				Opti_Behavior_DB::db()->get_var(
 					"SELECT COUNT(*) FROM " . $recordings_table . " WHERE session_id IN (" . $session_sql . ") AND file_path IS NOT NULL AND file_path != ''"
 				)
 			);
@@ -787,14 +878,14 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	public function delete_bot_sessions( $step = 0 ) {
 		global $wpdb;
-		$sessions_table   = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$bot_visits_table = esc_sql( $wpdb->prefix . 'optibehavior_bot_visits' );
+		$sessions_table   = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$bot_visits_table = esc_sql( Opti_Behavior_DB::table( 'bot_visits' ) );
 		$batch_size       = self::DEFAULT_BATCH_SIZE;
 		$traffic_types    = $this->get_bot_cleanup_traffic_types();
 		$placeholders     = implode( ',', array_fill( 0, count( $traffic_types ), '%s' ) );
 
 		if ( 0 === absint( $step ) ) {
-			$total = $wpdb->get_var(
+			$total = Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(*) FROM " . $sessions_table . " WHERE traffic_type IN (" . $placeholders . ")",
 					...$traffic_types
@@ -808,7 +899,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$args        = array_merge( $traffic_types, array( $batch_size ) );
-		$session_ids = $wpdb->get_col(
+		$session_ids = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT id FROM " . $sessions_table . " WHERE traffic_type IN (" . $placeholders . ") LIMIT %d",
 				...$args
@@ -818,8 +909,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		if ( empty( $session_ids ) ) {
 			$bot_visit_rows = 0;
 			if ( $this->table_exists( 'optibehavior_bot_visits' ) ) {
-				$bot_visit_rows = absint( $wpdb->get_var( "SELECT COUNT(*) FROM " . $bot_visits_table ) );
-				$wpdb->query( "TRUNCATE TABLE " . $bot_visits_table );
+				$bot_visit_rows = absint( Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . $bot_visits_table ) );
+				Opti_Behavior_DB::db()->query( "TRUNCATE TABLE " . $bot_visits_table );
 			}
 
 			$orphaned_visitors_deleted = $this->delete_orphaned_visitors();
@@ -832,6 +923,12 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$files_deleted         = absint( get_option( 'optibehavior_bot_cleanup_files_deleted', 0 ) );
 			if ( $bot_visit_rows > 0 ) {
 				$rows_deleted_by_table['optibehavior_bot_visits'] = $bot_visit_rows;
+			}
+
+			// This run never optimizes, so it is the only place that can drop the
+			// cached row counts of the tables it emptied (OPT-3835).
+			if ( class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ) {
+				Opti_Behavior_DB_Space_Reclaim::flush_rows_cache_for_cleanup( $rows_deleted_by_table );
 			}
 
 			$details = array(
@@ -945,7 +1042,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 		$max_sessions = min( self::MAX_SCHEDULED_ROWS_PER_RUN, max( self::DEFAULT_BATCH_SIZE, $max_sessions ) );
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 		$traffic_types  = $this->get_bot_cleanup_traffic_types();
 		$placeholders   = implode( ',', array_fill( 0, count( $traffic_types ), '%s' ) );
 		$rows_by_table  = array();
@@ -967,7 +1064,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			}
 		}
 
-		$matched_spam = (int) $wpdb->get_var(
+		$matched_spam = (int) Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				'SELECT COUNT(*) FROM ' . $sessions_table . ' WHERE traffic_type IN (' . $placeholders . ')',
 				...$traffic_types
@@ -1020,10 +1117,19 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			}
 		}
 
+		$deadline = self::prune_deadline();
+
 		while ( $result['sessions_deleted'] < $max_sessions ) {
+			// OPT-3278: the round hands the rest over to the next tick instead of
+			// holding locks past its budget (time, memory, server load).
+			if ( self::budget_spent( $deadline ) ) {
+				$result['capped'] = true;
+				break;
+			}
+
 			$batch_size = min( self::DEFAULT_BATCH_SIZE, $max_sessions - $result['sessions_deleted'] );
 			$args       = array_merge( $traffic_types, array( $batch_size ) );
-			$session_ids = $wpdb->get_col(
+			$session_ids = Opti_Behavior_DB::db()->get_col(
 				$wpdb->prepare(
 					'SELECT id FROM ' . $sessions_table . ' WHERE traffic_type IN (' . $placeholders . ') LIMIT %d',
 					...$args
@@ -1044,10 +1150,12 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			if ( $deleted < 1 ) {
 				break; // Defensive: avoid a spin when nothing is deletable.
 			}
+
+			self::budget_pause();
 		}
 
 		if ( $result['sessions_deleted'] >= $max_sessions ) {
-			$remaining        = (int) $wpdb->get_var(
+			$remaining        = (int) Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					'SELECT COUNT(*) FROM ' . $sessions_table . ' WHERE traffic_type IN (' . $placeholders . ')',
 					...$traffic_types
@@ -1074,6 +1182,89 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Rows a single retention DELETE may remove (OPT-3278).
+	 *
+	 * @since 2026-11-11
+	 * @return int Between 100 and 5 000.
+	 */
+	public static function prune_delete_batch() {
+		/**
+		 * Rows removed by one retention DELETE statement.
+		 *
+		 * @since 2026-11-11
+		 * @param int $rows Default 1000.
+		 */
+		$rows = (int) apply_filters( 'opti_behavior_prune_delete_batch', self::PRUNE_DELETE_BATCH );
+
+		return max( 100, min( 5000, $rows ) );
+	}
+
+	/**
+	 * Deadline of one purge round, from the shared background budget (OPT-3278).
+	 *
+	 * @since 2026-11-11
+	 * @return float Monotonic timestamp.
+	 */
+	public static function prune_deadline() {
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			return Opti_Behavior_Background_Budget::deadline();
+		}
+
+		return microtime( true ) + 10.0;
+	}
+
+	/**
+	 * Whether this purge round must hand the rest over to the next tick.
+	 *
+	 * @since 2026-11-11
+	 * @param float $deadline Deadline from prune_deadline().
+	 * @return bool
+	 */
+	public static function budget_spent( $deadline ) {
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			return Opti_Behavior_Background_Budget::should_stop( $deadline );
+		}
+
+		return microtime( true ) >= (float) $deadline;
+	}
+
+	/**
+	 * Whether a background run must leave this table alone (OPT-3278).
+	 *
+	 * @since 2026-11-11
+	 * @param int  $table_bytes Data + index length of the table.
+	 * @param bool $automatic   True for a cron/background run.
+	 * @return bool
+	 */
+	public static function auto_optimize_blocked( $table_bytes, $automatic ) {
+		if ( ! $automatic ) {
+			return false;
+		}
+
+		/**
+		 * Largest table (bytes) a background run may OPTIMIZE by itself.
+		 *
+		 * @since 2026-11-11
+		 * @param int $max_bytes Default 256 MB.
+		 */
+		$max_bytes = (int) apply_filters( 'opti_behavior_auto_optimize_max_bytes', self::AUTO_OPTIMIZE_MAX_BYTES );
+
+		return ( $max_bytes > 0 && absint( $table_bytes ) > $max_bytes );
+	}
+
+	/**
+	 * Short sleep between two DELETE statements, so visits keep their turn.
+	 *
+	 * @since 2026-11-11
+	 * @return void
+	 */
+	public static function budget_pause() {
+		if ( class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			Opti_Behavior_Background_Budget::pause();
+		}
 	}
 
 	/**
@@ -1115,14 +1306,19 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		 * @param int $max_rows Default 200000.
 		 */
 		$max_rows   = max( 1000, absint( apply_filters( 'opti_behavior_bot_visits_prune_max_rows_per_run', 200000 ) ) );
-		$batch_size = 5000;
-		$table      = esc_sql( $wpdb->prefix . 'optibehavior_bot_visits' );
+		$batch_size = self::prune_delete_batch();
+		$table      = esc_sql( Opti_Behavior_DB::table( 'bot_visits' ) );
 		// visit_time is written with current_time( 'mysql' ) (site-local time).
 		$cutoff     = wp_date( 'Y-m-d H:i:s', time() - ( $days * DAY_IN_SECONDS ) );
 		$deleted    = 0;
+		$deadline   = self::prune_deadline();
 
 		while ( $deleted < $max_rows ) {
-			$affected = $wpdb->query(
+			if ( self::budget_spent( $deadline ) ) {
+				break;
+			}
+
+			$affected = Opti_Behavior_DB::db()->query(
 				$wpdb->prepare(
 					'DELETE FROM ' . $table . ' WHERE visit_time < %s LIMIT %d',
 					$cutoff,
@@ -1135,6 +1331,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			}
 
 			$deleted += (int) $affected;
+			self::budget_pause();
 		}
 
 		return $deleted;
@@ -1181,7 +1378,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 
 		/** This filter is documented in prune_bot_visits_log(). */
 		$max_rows   = max( 1000, absint( apply_filters( 'opti_behavior_bot_visits_prune_max_rows_per_run', 200000 ) ) );
-		$batch_size = 5000;
+		$batch_size = self::prune_delete_batch();
+		$deadline   = self::prune_deadline();
 		$result     = array();
 
 		foreach ( $tables as $suffix => $rule ) {
@@ -1196,8 +1394,12 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$deleted = 0;
 
 			while ( $deleted < $max_rows ) {
+				if ( self::budget_spent( $deadline ) ) {
+					break;
+				}
+
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table/column from the allow-list above.
-				$affected = $wpdb->query(
+				$affected = Opti_Behavior_DB::db_for( $table )->query(
 					$wpdb->prepare(
 						'DELETE FROM ' . $table . ' WHERE ' . $column . ' < %s LIMIT %d',
 						$cutoff,
@@ -1210,6 +1412,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 				}
 
 				$deleted += (int) $affected;
+				self::budget_pause();
 			}
 
 			$result[ $suffix ] = $deleted;
@@ -1265,7 +1468,11 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$delete_orphans = isset( $conditions['delete_orphaned_visitors'] ) ? (bool) $conditions['delete_orphaned_visitors'] : true;
 			$orphaned_visitors_deleted = 0;
 			if ( $delete_orphans ) {
-				$orphaned_visitors_deleted = $this->delete_orphaned_visitors();
+				// OPT-3793: an unattended run carries the age floor; the manual
+				// preview → confirm flow has none and deletes what it previewed.
+				$orphaned_visitors_deleted = $this->delete_orphaned_visitors(
+					isset( $conditions['scheduled_min_age_days'] ) ? absint( $conditions['scheduled_min_age_days'] ) : 0
+				);
 				update_option( 'optibehavior_smart_cleanup_orphaned_visitors_deleted', $orphaned_visitors_deleted, false );
 			}
 
@@ -1276,6 +1483,11 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$estimated_bytes_reclaimed   = absint( get_option( 'optibehavior_smart_cleanup_estimated_bytes_reclaimed', 0 ) );
 			$warnings                    = (array) get_option( 'optibehavior_smart_cleanup_warnings', array() );
 			$optimized_tables            = array();
+			// Whatever OPTIMIZE does or does not run, the cached row counts of the
+			// purged tables are stale (OPT-3835).
+			if ( class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ) {
+				Opti_Behavior_DB_Space_Reclaim::flush_rows_cache_for_cleanup( $rows_deleted_by_table );
+			}
 			if ( get_option( 'optibehavior_smart_cleanup_optimize_after_cleanup', true ) ) {
 				$optimization_result = $this->optimize_touched_tables( $rows_deleted_by_table );
 				$optimized_tables    = isset( $optimization_result['optimized_tables'] ) ? $optimization_result['optimized_tables'] : array();
@@ -1382,7 +1594,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			}
 
 			$table   = esc_sql( $wpdb->prefix . $table_suffix );
-			$deleted = $wpdb->query(
+			$deleted = Opti_Behavior_DB::db_for( $table )->query(
 				$wpdb->prepare(
 					"DELETE FROM " . $table . " WHERE " . esc_sql( $column ) . " IN (" . $placeholders . ")",
 					...$session_ids
@@ -1392,8 +1604,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$rows_deleted_by_table[ $table_suffix ] = false !== $deleted ? absint( $deleted ) : 0;
 		}
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$deleted        = $wpdb->query(
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$deleted        = Opti_Behavior_DB::db()->query(
 			$wpdb->prepare(
 				"DELETE FROM " . $sessions_table . " WHERE id IN (" . $placeholders . ")",
 				...$session_ids
@@ -1571,18 +1783,18 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$live = 0;
 
 			if ( $has_session_pages ) {
-				$live += (int) $wpdb->get_var(
+				$live += (int) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare(
-						"SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_session_pages WHERE page_id = %d",
+						"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'session_pages' ) . " WHERE page_id = %d",
 						$page_id
 					)
 				);
 			}
 
 			if ( 0 === $live && $has_events ) {
-				$live += (int) $wpdb->get_var(
+				$live += (int) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare(
-						"SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_events WHERE page_id2 = %d LIMIT 1",
+						"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'events' ) . " WHERE page_id2 = %d LIMIT 1",
 						$page_id
 					)
 				);
@@ -1591,9 +1803,9 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			// Lean events mode (1.9.2): scroll/move activity no longer leaves
 			// event rows, so also treat a page with daily-index points as live.
 			if ( 0 === $live && $this->table_exists( 'optibehavior_heatmap_daily' ) ) {
-				$live += (int) $wpdb->get_var(
+				$live += (int) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare(
-						"SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_heatmap_daily WHERE page_id = %d AND (click_pc + click_mobile + att_pc + att_mobile + break_pc + break_mobile) > 0 LIMIT 1",
+						"SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'heatmap_daily' ) . " WHERE page_id = %d AND (click_pc + click_mobile + att_pc + att_mobile + break_pc + break_mobile) > 0 LIMIT 1",
 						$page_id
 					)
 				);
@@ -1648,24 +1860,47 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	}
 
 	/**
-	 * Delete orphaned visitors.
+	 * Delete orphaned visitors (visitor rows with no session left).
+	 *
+	 * A visitor row is written by the tracker BEFORE (and independently of) its
+	 * session row, so "no session" does not always mean "leftover of a purge":
+	 * a visit being recorded right now, or one whose session write failed, looks
+	 * exactly the same. An unattended run must therefore stay outside the
+	 * protected window (OPT-3793: a dashboard visit removed 80 visitors of the
+	 * last twelve days on the QA copy). Visitors with no `last_visit` at all are
+	 * never deleted by a floored run. The admin-triggered Bot & Spam Cleanup
+	 * passes no floor: there the count is shown and the admin clicks.
 	 *
 	 * @since 1.2.7
+	 * @since 2026-11-15 $min_age_days (OPT-3793).
+	 * @param int $min_age_days Keep visitors seen within this many days (0 = no floor).
 	 * @return int Number of visitors deleted.
 	 */
-	public function delete_orphaned_visitors() {
+	public function delete_orphaned_visitors( $min_age_days = 0 ) {
 		global $wpdb;
 
 		if ( ! $this->table_exists( 'optibehavior_visitors' ) || ! $this->table_exists( 'optibehavior_sessions' ) ) {
 			return 0;
 		}
 
-		$visitors_table = esc_sql( $wpdb->prefix . 'optibehavior_visitors' );
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$deleted        = $wpdb->query(
+		$visitors_table = esc_sql( Opti_Behavior_DB::table( 'visitors' ) );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$min_age_days   = absint( $min_age_days );
+		$floor_sql      = '';
+
+		if ( $min_age_days > 0 ) {
+			// `last_visit` is written with current_time( 'mysql' ) (site-local),
+			// so the cutoff is formatted site-local too.
+			$floor_sql = $wpdb->prepare(
+				' AND v.last_visit IS NOT NULL AND v.last_visit < %s',
+				wp_date( 'Y-m-d H:i:s', time() - ( $min_age_days * DAY_IN_SECONDS ) )
+			);
+		}
+
+		$deleted = Opti_Behavior_DB::db()->query(
 			"DELETE v FROM " . $visitors_table . " v
 			 LEFT JOIN " . $sessions_table . " s ON s.visitor_id = v.id
-			 WHERE s.id IS NULL"
+			 WHERE s.id IS NULL" . $floor_sql
 		);
 
 		return false !== $deleted ? absint( $deleted ) : 0;
@@ -1688,9 +1923,9 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		if ( $this->table_exists( 'optibehavior_visitor_daily_stats' ) && $this->table_exists( 'optibehavior_sessions' ) ) {
-			$summary_table  = esc_sql( $wpdb->prefix . 'optibehavior_visitor_daily_stats' );
-			$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-			$wpdb->query(
+			$summary_table  = esc_sql( Opti_Behavior_DB::table( 'visitor_daily_stats' ) );
+			$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+			Opti_Behavior_DB::db()->query(
 				"DELETE vds FROM " . $summary_table . " vds
 				 LEFT JOIN " . $sessions_table . " s
 				   ON s.visitor_id = vds.visitor_id
@@ -1732,9 +1967,9 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			return 0;
 		}
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 
-		return absint( $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $sessions_table ) );
+		return absint( Opti_Behavior_DB::db()->get_var( 'SELECT COUNT(*) FROM ' . $sessions_table ) );
 	}
 
 	/**
@@ -1826,6 +2061,12 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			if ( array_key_exists( 'delete_orphaned_visitors', $conditions ) ) {
 				$spam['delete_orphaned_visitors'] = (bool) $conditions['delete_orphaned_visitors'];
 			}
+
+			// OPT-3790: the age floor is a run guard, not a matching rule, so the
+			// spam half (purged even when the breaker trips) must carry it too.
+			if ( ! empty( $conditions['scheduled_min_age_days'] ) ) {
+				$spam['scheduled_min_age_days'] = absint( $conditions['scheduled_min_age_days'] );
+			}
 		}
 
 		return array(
@@ -1847,10 +2088,10 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			return 0;
 		}
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 		$non_spam_where = $this->build_spam_traffic_clause( true );
 
-		return absint( $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $sessions_table . ' WHERE ' . $non_spam_where ) );
+		return absint( Opti_Behavior_DB::db()->get_var( 'SELECT COUNT(*) FROM ' . $sessions_table . ' WHERE ' . $non_spam_where ) );
 	}
 
 	/**
@@ -1993,6 +2234,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$conditions['delete_orphaned_visitors'] = ! empty( $settings['delete_orphaned_visitors'] );
+		// OPT-3790: the unattended run never reaches inside the raw-retention window.
+		$conditions['scheduled_min_age_days']   = $this->scheduled_protected_age_days();
 		$conditions                            = $this->normalize_conditions( $conditions );
 		$total_to_delete                       = $this->count_sessions_by_conditions( $conditions );
 
@@ -2160,7 +2403,13 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		$files_deleted         = 0;
 		$batch_size            = self::DEFAULT_BATCH_SIZE;
 
+		$deadline              = self::prune_deadline();
+
 		while ( $total_deleted < $max_rows ) {
+			if ( self::budget_spent( $deadline ) ) {
+				break; // OPT-3278: the rest is picked up by the next scheduled run.
+			}
+
 			$remaining_capacity = $max_rows - $total_deleted;
 			$current_batch_size = min( $batch_size, $remaining_capacity );
 			$session_ids        = $this->get_matching_session_ids( $conditions, $current_batch_size, 0 );
@@ -2180,15 +2429,25 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			if ( 0 === $deleted ) {
 				break;
 			}
+
+			self::budget_pause();
 		}
 
 		if ( ! empty( $conditions['delete_orphaned_visitors'] ) ) {
-			$orphaned_visitors_deleted = $this->delete_orphaned_visitors();
+			// OPT-3793: unattended run — never touch visitors of the protected window.
+			$orphaned_visitors_deleted = $this->delete_orphaned_visitors(
+				isset( $conditions['scheduled_min_age_days'] ) ? absint( $conditions['scheduled_min_age_days'] ) : 0
+			);
 		} else {
 			$orphaned_visitors_deleted = 0;
 		}
 
 		$optimized_tables = array();
+		// Same as the manual run: stale row counts would keep the Storage card
+		// silent about the space this purge just freed (OPT-3835).
+		if ( class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ) {
+			Opti_Behavior_DB_Space_Reclaim::flush_rows_cache_for_cleanup( $rows_deleted_by_table );
+		}
 		if ( ! empty( $settings['optimize_after_cleanup'] ) ) {
 			$optimization_result = $this->optimize_touched_tables( $rows_deleted_by_table );
 			$optimized_tables    = isset( $optimization_result['optimized_tables'] ) ? $optimization_result['optimized_tables'] : array();
@@ -2262,8 +2521,13 @@ class Opti_Behavior_Smart_Cleanup_Service {
 
 		$max_rows   = $this->sanitize_scheduled_max_rows( $max_rows );
 		$batch_size = self::DEFAULT_BATCH_SIZE;
+		$deadline   = self::prune_deadline();
 
 		while ( $result['sessions_deleted'] < $max_rows ) {
+			if ( self::budget_spent( $deadline ) ) {
+				break; // OPT-3278: bounded round, the next tick continues.
+			}
+
 			$current_batch_size = min( $batch_size, $max_rows - $result['sessions_deleted'] );
 			$session_ids        = $this->get_matching_session_ids( $spam_conditions, $current_batch_size, 0 );
 			if ( empty( $session_ids ) ) {
@@ -2283,13 +2547,18 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			if ( 0 === $deleted ) {
 				break;
 			}
+
+			self::budget_pause();
 		}
 
 		// Orphan removal stays enabled on a held run: it only deletes visitors
 		// that no longer have any session at all, so it can never remove data
 		// belonging to the non-spam sessions the breaker just protected.
 		if ( ! empty( $spam_conditions['delete_orphaned_visitors'] ) ) {
-			$result['orphaned_visitors_deleted'] = $this->delete_orphaned_visitors();
+			// OPT-3793: the floor travels with the spam half (see split_conditions_by_spam()).
+			$result['orphaned_visitors_deleted'] = $this->delete_orphaned_visitors(
+				isset( $spam_conditions['scheduled_min_age_days'] ) ? absint( $spam_conditions['scheduled_min_age_days'] ) : 0
+			);
 		}
 
 		if ( $optimize && ! empty( $result['rows_by_table'] ) ) {
@@ -2423,15 +2692,15 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$limit          = $this->sanitize_scheduled_max_rows( $limit );
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$events_table   = esc_sql( $wpdb->prefix . 'optibehavior_events' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$events_table   = esc_sql( Opti_Behavior_DB::table( 'events' ) );
 		$settings       = get_option( 'opti_behavior_traffic_settings', array() );
 
 		$spam_duration_threshold    = isset( $settings['spam_duration_threshold'] ) ? max( 0, intval( $settings['spam_duration_threshold'] ) ) : 3;
 		$spam_min_scrolls_threshold = isset( $settings['spam_min_scrolls_threshold'] ) ? max( 0, intval( $settings['spam_min_scrolls_threshold'] ) ) : 0;
 		$spam_min_clicks_threshold  = isset( $settings['spam_min_clicks_threshold'] ) ? max( 0, intval( $settings['spam_min_clicks_threshold'] ) ) : 1;
 
-		$sessions = $wpdb->get_col(
+		$sessions = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT id FROM " . $sessions_table . "
 				 WHERE (traffic_type = 'human' OR traffic_type IS NULL OR traffic_type = '')
@@ -2546,7 +2815,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			}
 
 			$logs[0] = $entry;
-			$logs    = array_slice( $logs, 0, self::CLEANUP_LOG_LIMIT );
+			$logs    = self::trim_cleanup_logs( $logs );
 			update_option( 'opti_behavior_cleanup_logs', $logs, false );
 			return;
 		}
@@ -2556,8 +2825,95 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$entry
 		);
 
-		$logs = array_slice( self::compact_cleanup_logs( $logs ), 0, self::CLEANUP_LOG_LIMIT );
+		$logs = self::trim_cleanup_logs( self::compact_cleanup_logs( $logs ) );
 		update_option( 'opti_behavior_cleanup_logs', $logs, false );
+	}
+
+	/**
+	 * Cut the Cleanup History down to CLEANUP_LOG_LIMIT entries without letting
+	 * ONE chatty task eat the whole journal (OPT-3639).
+	 *
+	 * A long database migration wrote 34 of the 50 lines and every retention
+	 * purge line was gone. The entries are now shared between the task types,
+	 * one per type in turn (the most recent types first), so the last lines of
+	 * every task survive; a type that is alone still fills the 50 slots. The
+	 * order stays newest → oldest and no entry is rewritten.
+	 *
+	 * OPT-3700: as soon as a second type is present, no type may keep more than
+	 * CLEANUP_LOG_TYPE_LIMIT entries — a retention purge of 42 turns was still
+	 * pushing the other tasks out of the journal through the round-robin share.
+	 * This method is THE single cut of the journal: `Opti_Behavior_Background_Budget::log()`
+	 * calls it too, so both writers of `opti_behavior_cleanup_logs` obey one rule.
+	 *
+	 * @since 1.11.2
+	 * @param array $logs Entries, newest first.
+	 * @return array At most CLEANUP_LOG_LIMIT entries, newest first.
+	 */
+	public static function trim_cleanup_logs( array $logs ) {
+		$logs = array_values( $logs );
+
+		$by_type = array();
+		foreach ( $logs as $index => $log ) {
+			$type = ( is_array( $log ) && isset( $log['type'] ) ) ? (string) $log['type'] : '';
+			if ( ! isset( $by_type[ $type ] ) ) {
+				$by_type[ $type ] = array();
+			}
+			$by_type[ $type ][] = $index;
+		}
+
+		$types = array_keys( $by_type ); // Order of first appearance = recency.
+		// One type alone may fill the journal; as soon as another type is there,
+		// each type is capped (OPT-3700).
+		$per_type = count( $types ) > 1 ? self::CLEANUP_LOG_TYPE_LIMIT : self::CLEANUP_LOG_LIMIT;
+
+		// Nothing to cut: under the total limit and no type over its share. The
+		// per-type check matters because this runs on EVERY write — the quota has
+		// to hold between two cuts, not only right after one.
+		$over_type = false;
+		foreach ( $by_type as $indexes ) {
+			if ( count( $indexes ) > $per_type ) {
+				$over_type = true;
+				break;
+			}
+		}
+		if ( count( $logs ) <= self::CLEANUP_LOG_LIMIT && ! $over_type ) {
+			return $logs;
+		}
+
+		$keep       = array();
+		$taken_type = array();
+		while ( count( $keep ) < self::CLEANUP_LOG_LIMIT ) {
+			$took = false;
+			foreach ( $types as $type ) {
+				if ( empty( $by_type[ $type ] ) ) {
+					continue;
+				}
+				if ( ! isset( $taken_type[ $type ] ) ) {
+					$taken_type[ $type ] = 0;
+				}
+				if ( $taken_type[ $type ] >= $per_type ) {
+					continue;
+				}
+				$keep[] = array_shift( $by_type[ $type ] );
+				++$taken_type[ $type ];
+				$took   = true;
+				if ( count( $keep ) >= self::CLEANUP_LOG_LIMIT ) {
+					break 2;
+				}
+			}
+			if ( ! $took ) {
+				break;
+			}
+		}
+
+		sort( $keep, SORT_NUMERIC );
+
+		$out = array();
+		foreach ( $keep as $index ) {
+			$out[] = $logs[ $index ];
+		}
+
+		return $out;
 	}
 
 	/**
@@ -2766,9 +3122,9 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	private function get_traffic_breakdown_for_session_sql( $session_sql ) {
 		global $wpdb;
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
 		$breakdown      = array();
-		$rows           = $wpdb->get_results(
+		$rows           = Opti_Behavior_DB::db()->get_results(
 			"SELECT COALESCE(NULLIF(traffic_type, ''), 'unknown') AS traffic_type, COUNT(*) AS total
 			 FROM " . $sessions_table . "
 			 WHERE id IN (" . $session_sql . ")
@@ -2798,8 +3154,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			return 0;
 		}
 
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$count          = $wpdb->get_var(
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$count          = Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(DISTINCT deleting.visitor_id)
 			 FROM " . $sessions_table . " deleting
 			 WHERE deleting.id IN (" . $session_sql . ")
@@ -2881,12 +3237,23 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 * threshold or fragmentation ratio, and table names are accepted only from
 	 * Opti-Behavior-prefixed suffixes.
 	 *
+	 * A background run never rebuilds a big table (OPT-3278): on InnoDB,
+	 * `OPTIMIZE TABLE` is a full rebuild (temporary disk space as large as the
+	 * table, heavy I/O), which a 3 GB table cannot afford in the middle of the
+	 * day. Over AUTO_OPTIMIZE_MAX_BYTES the table is only reported (Clean-up
+	 * History + warning) so the site owner can run it from the Storage screen.
+	 *
 	 * @since 1.2.7
 	 * @param array<string,int>|array<int,string> $rows_by_table Touched table rows or suffix list.
+	 * @param bool|null                           $automatic     Null = guess (cron = automatic).
 	 * @return array Result with optimized tables and warnings.
 	 */
-	public function optimize_touched_tables( $rows_by_table ) {
+	public function optimize_touched_tables( $rows_by_table, $automatic = null ) {
 		global $wpdb;
+
+		if ( null === $automatic ) {
+			$automatic = function_exists( 'wp_doing_cron' ) ? wp_doing_cron() : false;
+		}
 
 		$table_suffixes = array();
 		$row_map        = array();
@@ -2908,6 +3275,14 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$table_suffixes = $this->sanitize_optibehavior_table_suffixes( $table_suffixes );
+
+		// Rows were deleted: the Storage card judges "space to give back" on
+		// cached row counts kept six hours, so they must not survive a purge
+		// (OPT-3835).
+		if ( class_exists( 'Opti_Behavior_DB_Space_Reclaim' ) ) {
+			Opti_Behavior_DB_Space_Reclaim::flush_rows_cache_for_cleanup( $rows_by_table );
+		}
+
 		foreach ( $table_suffixes as $table_suffix ) {
 			$row_map[ $table_suffix ] = isset( $rows_by_table[ $table_suffix ] ) ? absint( $rows_by_table[ $table_suffix ] ) : 1;
 		}
@@ -2925,16 +3300,35 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		$candidates  = $this->get_optimization_candidates( $table_sizes, $row_map );
 		$optimized   = array();
 		$warnings    = array();
+		$skipped     = array();
 		$bytes       = 0;
 
+		/**
+		 * Largest table (bytes) a background run may OPTIMIZE by itself.
+		 *
+		 * @since 2026-11-11
+		 * @param int $max_bytes Default 256 MB.
+		 */
 		foreach ( $candidates as $candidate ) {
 			$table_suffix = isset( $candidate['table'] ) ? (string) $candidate['table'] : '';
 			if ( '' === $table_suffix || ! $this->table_exists( $table_suffix ) ) {
 				continue;
 			}
 
+			$table_bytes = isset( $candidate['table_bytes'] ) ? absint( $candidate['table_bytes'] ) : 0;
+			if ( self::auto_optimize_blocked( $table_bytes, $automatic ) ) {
+				$skipped[ $table_suffix ] = isset( $candidate['data_free'] ) ? absint( $candidate['data_free'] ) : 0;
+				$warnings[]               = sprintf(
+					/* translators: 1: reclaimable size, 2: table name */
+					__( 'About %1$s could be reclaimed on table %2$s. The table is too large to be rebuilt automatically: optimize it from the Storage screen when the site is quiet.', 'opti-behavior' ),
+					size_format( $skipped[ $table_suffix ] ),
+					$table_suffix
+				);
+				continue;
+			}
+
 			$full_table = esc_sql( $wpdb->prefix . $table_suffix );
-			$ok         = $wpdb->query( "OPTIMIZE TABLE `" . $full_table . "`" );
+			$ok         = Opti_Behavior_DB::db_for( $full_table )->query( "OPTIMIZE TABLE `" . $full_table . "`" );
 			if ( false === $ok ) {
 				$warnings[] = sprintf(
 					/* translators: %s: table name */
@@ -2948,9 +3342,18 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			$bytes      += isset( $candidate['data_free'] ) ? absint( $candidate['data_free'] ) : 0;
 		}
 
+		if ( ! empty( $skipped ) && class_exists( 'Opti_Behavior_Background_Budget' ) ) {
+			Opti_Behavior_Background_Budget::log(
+				'cleanup-optimize',
+				__( 'Large tables not rebuilt automatically; optimize them from the Storage screen.', 'opti-behavior' ),
+				array( 'tables' => $skipped )
+			);
+		}
+
 		return array(
 			'optimized_tables'          => $optimized,
 			'optimization_candidates'   => $candidates,
+			'skipped_large_tables'      => $skipped,
 			'estimated_bytes_reclaimed' => $bytes,
 			'warnings'                  => $warnings,
 		);
@@ -3018,7 +3421,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$placeholders = implode( ',', array_fill( 0, count( $full_names ), '%s' ) );
-		$rows         = $wpdb->get_results(
+		$rows         = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT TABLE_NAME, COALESCE(DATA_LENGTH, 0) AS data_length, COALESCE(INDEX_LENGTH, 0) AS index_length, COALESCE(DATA_FREE, 0) AS data_free
 				 FROM information_schema.TABLES
@@ -3076,7 +3479,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 
 		$table = esc_sql( $wpdb->prefix . $table_suffix );
 
-		return absint( $wpdb->get_var( "SELECT COUNT(*) FROM " . $table ) );
+		return absint( Opti_Behavior_DB::db_for( $table )->get_var( "SELECT COUNT(*) FROM " . $table ) );
 	}
 
 	/**
@@ -3224,8 +3627,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$placeholders     = implode( ',', array_fill( 0, count( $session_ids ), '%s' ) );
-		$recordings_table = esc_sql( $wpdb->prefix . 'optibehavior_recordings' );
-		$file_paths       = $wpdb->get_col(
+		$recordings_table = esc_sql( Opti_Behavior_DB::table( 'recordings' ) );
+		$file_paths       = Opti_Behavior_DB::db()->get_col(
 			$wpdb->prepare(
 				"SELECT file_path FROM " . $recordings_table . " WHERE session_id IN (" . $placeholders . ") AND file_path IS NOT NULL AND file_path != ''",
 				...$session_ids
@@ -3247,12 +3650,14 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			return 0;
 		}
 
-		$upload_dir = wp_upload_dir();
-		$base_dir   = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
-		$base_real  = realpath( $base_dir );
-		$base_norm  = $this->normalize_path_for_compare( false !== $base_real ? $base_real : $base_dir );
-		$base_norm  = rtrim( $base_norm, '/\\' ) . '/';
-		$deleted    = 0;
+		// During (or after) a storage move, files may still sit in the previous
+		// folder: every read root is a legitimate place to delete from.
+		$base_norm = array();
+		foreach ( Opti_Behavior_Storage_Location::read_dirs() as $root ) {
+			$root_real   = realpath( $root );
+			$base_norm[] = rtrim( $this->normalize_path_for_compare( false !== $root_real ? $root_real : $root ), '/\\' ) . '/';
+		}
+		$deleted = 0;
 
 		foreach ( $file_paths as $path ) {
 			$path = (string) $path;
@@ -3260,7 +3665,9 @@ class Opti_Behavior_Smart_Cleanup_Service {
 				continue;
 			}
 
-			$candidate = $this->is_absolute_path( $path ) ? $path : $base_dir . ltrim( $path, '/\\' );
+			$candidate = $this->is_absolute_path( $path )
+				? $path
+				: Opti_Behavior_Storage_Location::resolve_read_path( $path );
 
 			// Append-only recordings keep sidecars next to the base file
 			// (`.oblog` NDJSON log, `.obidx` counters, `.obtmp` compaction
@@ -3282,8 +3689,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 * Delete one file when it exists and resolves inside the data store.
 	 *
 	 * @since 2026-09-13
-	 * @param string $candidate Absolute candidate path.
-	 * @param string $base_norm Normalized store root with trailing slash.
+	 * @param string          $candidate Absolute candidate path.
+	 * @param string|string[] $base_norm Normalized store root(s) with trailing slash.
 	 * @return bool True when the file was deleted.
 	 */
 	private function delete_contained_file( $candidate, $base_norm ) {
@@ -3292,7 +3699,16 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			return false;
 		}
 
-		if ( 0 !== strpos( $this->normalize_path_for_compare( $real ), $base_norm ) ) {
+		$real_norm = $this->normalize_path_for_compare( $real );
+		$contained = false;
+		foreach ( (array) $base_norm as $root ) {
+			if ( '' !== (string) $root && 0 === strpos( $real_norm, $root ) ) {
+				$contained = true;
+				break;
+			}
+		}
+
+		if ( ! $contained ) {
 			return false;
 		}
 
@@ -3351,8 +3767,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$placeholders  = implode( ',', array_fill( 0, count( $session_ids ), '%s' ) );
-		$session_pages = esc_sql( $wpdb->prefix . 'optibehavior_session_pages' );
-		$rows          = $wpdb->get_results(
+		$session_pages = esc_sql( Opti_Behavior_DB::table( 'session_pages' ) );
+		$rows          = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT DISTINCT session_id, page_id FROM " . $session_pages . " WHERE session_id IN (" . $placeholders . ')',
 				...$session_ids
@@ -3495,8 +3911,8 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		}
 
 		$placeholders   = implode( ',', array_fill( 0, count( $session_ids ), '%s' ) );
-		$sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-		$rows           = $wpdb->get_results(
+		$sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+		$rows           = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT id, start_time, end_time, duration FROM " . $sessions_table . ' WHERE id IN (' . $placeholders . ')',
 				...$session_ids

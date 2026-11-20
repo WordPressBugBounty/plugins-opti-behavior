@@ -443,8 +443,8 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 }
             }
 
-            $visitors_table = $wpdb->prefix . 'optibehavior_visitors';
-            $sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+            $visitors_table = Opti_Behavior_DB::table( 'visitors' );
+            $sessions_table = Opti_Behavior_DB::table( 'sessions' );
             $spam_clause    = $this->get_spam_exclusion_clause( 's' );
 
             // Shared scopes. Session-count basis everywhere (PRO parity): one
@@ -458,7 +458,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // always round-trips through build_advanced_filters_sql()'s `= %s`.
             $visitor_dim = function ( $column, $limit ) use ( $wpdb, $join_scope, $range_params ) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded column/table names from $wpdb->prefix; result cached in the surrounding transient.
-                return $wpdb->get_results( $wpdb->prepare(
+                return Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                     "SELECT v.{$column} AS value, COUNT(*) AS count {$join_scope} AND v.{$column} IS NOT NULL AND v.{$column} != '' GROUP BY v.{$column} ORDER BY count DESC LIMIT {$limit}",
                     $range_params
                 ) );
@@ -467,7 +467,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // Session-column dimension aggregate (utm_* / entry_page / exit_page).
             $session_dim = function ( $column, $limit ) use ( $wpdb, $session_scope, $range_params ) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded column/table names from $wpdb->prefix; result cached in the surrounding transient.
-                return $wpdb->get_results( $wpdb->prepare(
+                return Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                     "SELECT s.{$column} AS value, COUNT(*) AS count {$session_scope} AND s.{$column} IS NOT NULL AND s.{$column} != '' GROUP BY s.{$column} ORDER BY count DESC LIMIT {$limit}",
                     $range_params
                 ) );
@@ -478,7 +478,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             $os_list  = $visitor_dim( 'os', 30 );
 
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded table names from $wpdb->prefix; result cached in the surrounding transient.
-            $countries = $wpdb->get_results( $wpdb->prepare(
+            $countries = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                 "SELECT v.country, v.country_name, COUNT(*) AS count {$join_scope} AND v.country IS NOT NULL AND v.country != '' GROUP BY v.country, v.country_name ORDER BY count DESC LIMIT 100",
                 $range_params
             ) );
@@ -486,7 +486,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // Visitor type: same new/returning predicate as the
             // `visitor_type` case in build_advanced_filters_sql().
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded table names from $wpdb->prefix; result cached in the surrounding transient.
-            $visitor_type_row = $wpdb->get_row( $wpdb->prepare(
+            $visitor_type_row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
                 "SELECT SUM(CASE WHEN COALESCE(v.visit_count, 1) <= 1 THEN 1 ELSE 0 END) AS new_count,
                         SUM(CASE WHEN COALESCE(v.visit_count, 1) > 1 THEN 1 ELSE 0 END) AS returning_count
                  {$join_scope}",
@@ -506,7 +506,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             $traffic_channels = array();
             if ( '' !== $channel_case ) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static CASE fragment + tables from $wpdb->prefix; result cached in the surrounding transient.
-                $traffic_channels = $wpdb->get_results( $wpdb->prepare(
+                $traffic_channels = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                     "SELECT ({$channel_case}) AS value, COUNT(*) AS count {$session_scope} GROUP BY value ORDER BY count DESC",
                     $range_params
                 ) );
@@ -526,7 +526,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             $site_host = wp_parse_url( home_url(), PHP_URL_HOST );
             $site_host = $site_host ? preg_replace( '/^www\./i', '', $site_host ) : '';
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Tables from $wpdb->prefix, host esc_sql()-escaped; result cached in the surrounding transient.
-            $referrers = $wpdb->get_results( $wpdb->prepare(
+            $referrers = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                 "SELECT REPLACE(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(REPLACE(s.referrer, 'https://', ''), 'http://', ''), '/', 1), '?', 1), 'www.', '') AS value,
                         COUNT(*) AS count
                  {$session_scope}
@@ -667,11 +667,11 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Filtered aggregate; table name from $wpdb->prefix.
                 $visitor_total = max(
                     0,
-                    (int) $wpdb->get_var(
+                    (int) Opti_Behavior_DB::db()->get_var(
                         $wpdb->prepare(
                             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
                             "SELECT COUNT(DISTINCT NULLIF(s.visitor_id, ''))
-                            FROM " . $wpdb->prefix . "optibehavior_sessions s" . $filter_join . "
+                            FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s" . $filter_join . "
                             WHERE s.start_time BETWEEN %s AND %s" . $this->get_spam_exclusion_clause( 's' ) . $filter_sql['where'],
                             array_merge( array( $start_date, $end_date ), $filter_sql['params'] )
                         )
@@ -728,10 +728,10 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             global $wpdb;
             // Escape table names for WordPress Plugin Check compliance
-            $sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
-            $summary_table = esc_sql( $wpdb->prefix . 'optibehavior_visitor_daily_stats' );
-            $pageviews_table = esc_sql( $wpdb->prefix . 'optibehavior_pageviews' );
-            $visitors_table = esc_sql( $wpdb->prefix . 'optibehavior_visitors' );
+            $sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
+            $summary_table = esc_sql( Opti_Behavior_DB::table( 'visitor_daily_stats' ) );
+            $pageviews_table = esc_sql( Opti_Behavior_DB::table( 'pageviews' ) );
+            $visitors_table = esc_sql( Opti_Behavior_DB::table( 'visitors' ) );
             // OPT-1689: no read of the WordPress users table (no login / name in this widget).
 
             /*
@@ -745,13 +745,13 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // Check if summary table exists and has data for this date range
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-            $summary_exists = $wpdb->get_var( "SHOW TABLES LIKE '" . $summary_table . "'" );
+            $summary_exists = Opti_Behavior_DB::db()->get_var( "SHOW TABLES LIKE '" . $summary_table . "'" );
             // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
             $use_summary = false;
             if ( $summary_exists && ! $exclude_spam && ! $has_filters ) {
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $summary_count = $wpdb->get_var( $wpdb->prepare(
+                $summary_count = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
                     "SELECT COUNT(*) FROM " . $summary_table . " WHERE stat_date BETWEEN %s AND %s",
                     substr($start_date, 0, 10), substr($end_date, 0, 10)
                 ) );
@@ -763,7 +763,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // FAST PATH: Use pre-aggregated summary table (4x faster)
                 // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $rows = $wpdb->get_results( $wpdb->prepare(
+                $rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                     "SELECT
                         agg.visitor_id,
                         agg.user_id,
@@ -816,7 +816,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 $spam_filter_sessions = $this->get_spam_exclusion_clause( 's' );
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
                 // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $rows = $wpdb->get_results( $wpdb->prepare(
+                $rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                     "SELECT
                         agg.visitor_id,
                         agg.user_id,
@@ -1036,7 +1036,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             }
 
             global $wpdb;
-            $table = $wpdb->prefix . 'optibehavior_recordings';
+            $table = Opti_Behavior_DB::table( 'recordings' );
 
             // Convert date to timestamp
             $timestamp = strtotime($date . ' 23:59:59');
@@ -1055,7 +1055,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             // Get recordings before date (use start_time instead of created_at)
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-            $recordings = $wpdb->get_results($wpdb->prepare(
+            $recordings = Opti_Behavior_DB::db()->get_results($wpdb->prepare(
                 "SELECT id, session_id, file_path, storage_type, start_time, duration
                 FROM " . $safe_table . "
                 WHERE start_time < %s",
@@ -1071,7 +1071,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 if ($recording->storage_type === 'file' && !empty($recording->file_path)) {
                     // Get proper file path using WordPress upload directory
                     $upload_dir = wp_upload_dir();
-                    $base_dir = trailingslashit($upload_dir['basedir']) . 'opti-behavior-data/recordings/';
+                    $base_dir = Opti_Behavior_Storage_Location::path( 'recordings/' );
 
                     // If Pro version is active and has file storage, use its base directory
                     if ($file_storage && method_exists($file_storage, 'get_base_dir')) {
@@ -1087,7 +1087,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
                 // Delete database record
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $wpdb->delete($table, array('id' => $recording->id), array('%d'));
+                Opti_Behavior_DB::db()->delete($table, array('id' => $recording->id), array('%d'));
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $deleted_count++;
             }
@@ -1121,7 +1121,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             }
 
             global $wpdb;
-            $table = $wpdb->prefix . 'optibehavior_recordings';
+            $table = Opti_Behavior_DB::table( 'recordings' );
 
             // Get file storage instance (only if Pro is active)
             $file_storage = null;
@@ -1135,7 +1135,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // Bug 10: Filter by duration threshold in SQL and cap batch size to avoid memory exhaustion.
             // recording_data (large blob) and start_time are excluded as they are not needed here.
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-            $recordings = $wpdb->get_results( $wpdb->prepare(
+            $recordings = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                 "SELECT id, session_id, file_path, storage_type, duration
                 FROM " . $safe_table . "
                 WHERE duration > 0 AND duration < %d
@@ -1157,7 +1157,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                     if ($recording->storage_type === 'file' && !empty($recording->file_path)) {
                         // Get proper file path using WordPress upload directory
                         $upload_dir = wp_upload_dir();
-                        $base_dir = trailingslashit($upload_dir['basedir']) . 'opti-behavior-data/recordings/';
+                        $base_dir = Opti_Behavior_Storage_Location::path( 'recordings/' );
 
                         // If Pro version is active and has file storage, use its base directory
                         if ($file_storage && method_exists($file_storage, 'get_base_dir')) {
@@ -1173,7 +1173,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
                     // Delete database record
                     // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                    $wpdb->delete($table, array('id' => $recording->id), array('%d'));
+                    Opti_Behavior_DB::db()->delete($table, array('id' => $recording->id), array('%d'));
                     // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                     $deleted_count++;
                 }
@@ -1288,20 +1288,20 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             $end_date = $date_range['end'];
 
             global $wpdb;
-            $sessions_table = esc_sql( $wpdb->prefix . 'optibehavior_sessions' );
+            $sessions_table = esc_sql( Opti_Behavior_DB::table( 'sessions' ) );
             $spam_clause = $this->get_spam_exclusion_clause( 's' );
 
             // Apply advanced filters (if any) so the heatmap reflects the filtered dataset.
             $filters     = $this->sanitize_advanced_filters_from_request( $_POST );
             $filter_sql  = ! empty( $filters ) ? $this->build_advanced_filters_sql( $filters ) : array( 'where' => '', 'params' => array() );
             $filter_join = ( '' !== $filter_sql['where'] )
-                ? " LEFT JOIN {$wpdb->prefix}optibehavior_visitors v ON s.visitor_id = v.id"
+                ? " LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id"
                 : '';
 
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
             // Session-based activity grid (same basis as dashboard Sessions KPI scope).
             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $results = $wpdb->get_results( $wpdb->prepare(
+            $results = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                 "SELECT
                     DAYOFWEEK(s.start_time) AS day_of_week,
                     HOUR(s.start_time) AS hour,
@@ -1353,8 +1353,8 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             }
 
             global $wpdb;
-            $sessions_table = $wpdb->prefix . 'optibehavior_sessions';
-            $events_table = $wpdb->prefix . 'optibehavior_events';
+            $sessions_table = Opti_Behavior_DB::table( 'sessions' );
+            $events_table = Opti_Behavior_DB::table( 'events' );
 
             // Get parameters
             $batch_size = isset( $_POST['batch_size'] ) ? absint( $_POST['batch_size'] ) : 500;
@@ -1373,7 +1373,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
                 // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $total_sessions = $wpdb->get_var(
+                $total_sessions = Opti_Behavior_DB::db()->get_var(
                     "SELECT COUNT(*) FROM " . $sessions_table . " WHERE traffic_type != 'bot' OR traffic_type IS NULL"
                 );
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -1382,7 +1382,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
                 // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $wpdb->query(
+                Opti_Behavior_DB::db()->query(
                     "UPDATE " . $sessions_table . " SET traffic_type = 'human', spam_reason = NULL
                      WHERE traffic_type = 'spam'"
                 );
@@ -1405,7 +1405,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-            $sessions = $wpdb->get_col( $wpdb->prepare(
+            $sessions = Opti_Behavior_DB::db()->get_col( $wpdb->prepare(
                 "SELECT id FROM " . $sessions_table . "
                  WHERE (traffic_type = 'human' OR traffic_type IS NULL)
                  ORDER BY id ASC
@@ -1615,8 +1615,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
          * @return array Category key => array of absolute directory paths.
          */
         private function get_danger_zone_file_dir_map() {
-            $upload_dir = wp_upload_dir();
-            $data_base  = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data';
+            $data_base = untrailingslashit( Opti_Behavior_Storage_Location::base_dir() );
 
             // `_orphaned/` holds archived heatmap folders (maintenance passes,
             // archive-page prune) and the prune manifest: heatmap data the site
@@ -1762,11 +1761,11 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Placeholder list built from a fixed manifest; values passed via prepare().
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $rows = $wpdb->get_results( $wpdb->prepare(
+                $rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
                     "SELECT table_name AS tbl, ( COALESCE( data_length, 0 ) + COALESCE( index_length, 0 ) ) AS total_bytes
                      FROM information_schema.TABLES
                      WHERE table_schema = %s AND table_name IN ( {$placeholders} )",
-                    array_merge( array( DB_NAME ), $table_names )
+                    array_merge( array( Opti_Behavior_DB::name() ), $table_names )
                 ), ARRAY_A );
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
@@ -1786,7 +1785,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                     }
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name comes from the fixed manifest + $wpdb->prefix.
                     // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                    $row_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$existing_table}`" );
+                    $row_count = (int) Opti_Behavior_DB::db_for( $existing_table )->get_var( "SELECT COUNT(*) FROM `{$existing_table}`" );
                     // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                     if ( 0 === $row_count ) {
                         $table_sizes[ $existing_table ] = 0;
@@ -2571,7 +2570,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             $total = null;
             if ( 'start' === $op ) {
-                $sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+                $sessions_table = Opti_Behavior_DB::table( 'sessions' );
                 $where          = "traffic_type = 'spam' AND spam_reason LIKE %s";
                 $params         = array( '%' . $wpdb->esc_like( $reason_like ) . '%' );
                 if ( $window_days > 0 ) {
@@ -2580,7 +2579,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 }
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; WHERE composed of literal SQL + placeholders bound via prepare.
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$sessions_table} WHERE {$where}", $params ) );
+                $total = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$sessions_table} WHERE {$where}", $params ) );
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $cursor = null; // A start always scans from the top.
             }
@@ -2681,14 +2680,14 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             if ( ! empty( $hashes ) && class_exists( 'Opti_Behavior_Heatmap_Storage' ) ) {
                 $storage  = Opti_Behavior_Heatmap_Storage::get_instance();
-                $table    = $wpdb->prefix . 'optibehavior_heatmap_pages';
+                $table    = Opti_Behavior_DB::table( 'heatmap_pages' );
                 $page_ids = array();
 
                 foreach ( array_chunk( $hashes, 200 ) as $chunk ) {
                     $placeholders = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
                     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed plugin table from $wpdb->prefix; IN-list bound via prepare placeholders.
                     // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                    $ids = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT page_id FROM {$table} WHERE url_hash IN ({$placeholders})", $chunk ) );
+                    $ids = Opti_Behavior_DB::db()->get_col( $wpdb->prepare( "SELECT DISTINCT page_id FROM {$table} WHERE url_hash IN ({$placeholders})", $chunk ) );
                     // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                     foreach ( (array) $ids as $id ) {
                         $page_ids[ (int) $id ] = true;
@@ -2797,10 +2796,10 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Cleanup safety check.
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-            return (bool) $wpdb->get_var(
+            return (bool) Opti_Behavior_DB::db()->get_var(
                 $wpdb->prepare(
                     'SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = %s AND table_name = %s AND column_name = %s',
-                    DB_NAME,
+                    Opti_Behavior_DB::name(),
                     $table_name,
                     $column_name
                 )
@@ -2923,8 +2922,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 return 0;
             }
 
-            $recording_upload_dir = wp_upload_dir();
-            $recording_base_dir   = trailingslashit( $recording_upload_dir['basedir'] ) . 'opti-behavior-data/';
+            $recording_base_dir   = Opti_Behavior_Storage_Location::base_dir();
             $recording_base_real  = realpath( $recording_base_dir );
 
             if ( false === $recording_base_real ) {
@@ -3095,8 +3093,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // finish. This block is reached when step == total_tables.
             // ---------------------------------------------------------------
             if ( $step >= $total_tables ) {
-                $upload_dir    = wp_upload_dir();
-                $data_dir      = $upload_dir['basedir'] . '/opti-behavior-data';
+                $data_dir      = untrailingslashit( Opti_Behavior_Storage_Location::base_dir() );
                 $files_deleted = 0;
 
                 global $wp_filesystem;
@@ -3167,14 +3164,14 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                     $tbl_name = $wpdb->prefix . $tbl['name'];
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                    $tbl_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tbl_name ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
+                    $tbl_exists = Opti_Behavior_DB::db_for( $tbl_name )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tbl_name ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
                     // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                     if ( $tbl_exists ) {
                         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
                         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                         // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                         // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                        $wpdb->query( "OPTIMIZE TABLE `" . $tbl_name . "`" );
+                        Opti_Behavior_DB::db_for( $tbl_name )->query( "OPTIMIZE TABLE `" . $tbl_name . "`" );
                         // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                     }
                 }
@@ -3266,14 +3263,14 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // Check if table exists before truncating.
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                $table_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+                $table_exists = Opti_Behavior_DB::db_for( $table_name )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
                 if ( $table_exists ) {
                     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
                     // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                     // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                    $wpdb->query( "TRUNCATE TABLE `" . $table_name . "`" );
+                    Opti_Behavior_DB::db_for( $table_name )->query( "TRUNCATE TABLE `" . $table_name . "`" );
                     // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                 }
 
@@ -3476,8 +3473,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                 // Main data directory. Scan only known data directories and
                 // root-level heatmap hash folders to preserve guard files such
                 // as index.php and .htaccess.
-                $upload_dir = wp_upload_dir();
-                $data_base = $upload_dir['basedir'] . '/opti-behavior-data';
+                $data_base = untrailingslashit( Opti_Behavior_Storage_Location::base_dir() );
                 foreach ( $this->get_danger_zone_date_range_file_dirs( $data_base ) as $data_dir ) {
                     $files_deleted += $this->delete_danger_zone_files_by_date_range( $data_dir, $start_ts, $end_ts );
                 }
@@ -3532,9 +3528,9 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             // Check if table and column exist
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-            $table_exists = $wpdb->get_var( $wpdb->prepare(
+            $table_exists = Opti_Behavior_DB::db()->get_var( $wpdb->prepare(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s AND table_name = %s",
-                DB_NAME,
+                Opti_Behavior_DB::name(),
                 $table_name
             ) );
             // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -3550,7 +3546,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                         // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                         // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                        $deleted_rows = $wpdb->query( $wpdb->prepare(
+                        $deleted_rows = Opti_Behavior_DB::db_for( $table_name )->query( $wpdb->prepare(
                             "DELETE FROM " . $table_name . " WHERE " . $from_column . " <= %s AND " . $to_column . " >= %s",
                             $end_date_full,
                             $start_date_full
@@ -3563,7 +3559,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                     if ( '' !== $date_column ) {
                         if ( 'optibehavior_recordings' === $current_table['name'] && $this->danger_zone_column_exists( $table_name, 'file_path' ) ) {
                             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                            $recording_file_paths = $wpdb->get_col( $wpdb->prepare(
+                            $recording_file_paths = Opti_Behavior_DB::db_for( $table_name )->get_col( $wpdb->prepare(
                                 "SELECT file_path FROM " . $table_name . " WHERE " . $date_column . " BETWEEN %s AND %s AND file_path IS NOT NULL AND file_path != ''",
                                 $start_date_full,
                                 $end_date_full
@@ -3581,7 +3577,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
                         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                         // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
                         // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-                        $deleted_rows = $wpdb->query( $wpdb->prepare(
+                        $deleted_rows = Opti_Behavior_DB::db_for( $table_name )->query( $wpdb->prepare(
                             "DELETE FROM " . $table_name . " WHERE " . $date_column . " BETWEEN %s AND %s",
                             $start_date_full,
                             $end_date_full

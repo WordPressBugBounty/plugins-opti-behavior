@@ -401,7 +401,7 @@ class Opti_Behavior_Setup_Guide {
 	private static function last_visit() {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Hard-coded plugin table name, no input; one MAX() on an indexed column, admin screen only.
-		$last = $wpdb->get_var( "SELECT MAX(view_time) FROM {$wpdb->prefix}optibehavior_pageviews" );
+		$last = Opti_Behavior_DB::db()->get_var( "SELECT MAX(view_time) FROM " . Opti_Behavior_DB::table( 'pageviews' ) );
 		return $last ? (string) $last : '';
 	}
 
@@ -568,6 +568,30 @@ class Opti_Behavior_Setup_Guide {
 		$storage = class_exists( 'Opti_Behavior_Storage_Health' ) ? Opti_Behavior_Storage_Health::setup_check_row() : null;
 		if ( null !== $storage ) {
 			$rows['storage'] = $storage;
+		}
+
+		// 6. Rows added by another edition (Pro: recordings that had to go into
+		// the database, OPT-3529). Same shape as the rows above; a malformed row
+		// or a key that would replace a check of Free is dropped.
+		$extra = apply_filters( 'opti_behavior_setup_extra_checks', array() );
+		if ( is_array( $extra ) ) {
+			foreach ( $extra as $key => $row ) {
+				if ( ! is_string( $key ) || '' === $key || isset( $rows[ $key ] ) ) {
+					continue;
+				}
+				if ( ! is_array( $row ) ) {
+					continue;
+				}
+				for ( $i = 0; $i < 5; $i++ ) {
+					if ( ! isset( $row[ $i ] ) || ! is_string( $row[ $i ] ) ) {
+						continue 2;
+					}
+				}
+				if ( ! in_array( $row[0], array( 'ok', 'info', 'warn', 'bad' ), true ) ) {
+					continue;
+				}
+				$rows[ $key ] = array( $row[0], $row[1], $row[2], $row[3], $row[4] );
+			}
 		}
 
 		return $rows;

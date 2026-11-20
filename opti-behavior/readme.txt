@@ -6,7 +6,7 @@ Tags: heatmap, click tracking, woocommerce analytics, conversion optimization, b
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.11.0
+Stable tag: 1.11.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -67,13 +67,20 @@ The **How it works** page shows this loop with your own numbers, a first-days ch
 * **Advanced A/B testing** – visual edits, targeting, scheduling, WooCommerce tests and revenue attribution.
 * **More Smart Insights signals** – errors, rage and dead clicks, slow pages, broken links and abandoned forms feed Smart Insights and Page X-Ray, with a session recording as proof when one exists.
 
-🎁 All of Pro free for 6 months on 1 site, after a quick sign-up. Then free up to 1,000 sessions a month. No credit card. The Free plugin stays unchanged. [See Pro plans and prices](https://optiuser.com/opti-behavior/pricing/) | 🚀 [Live Demo](https://demo.optiuser.com/?demo_login=go)
+= 🎁 All of Pro, free for 6 months. Then free up to 1,000 sessions a month. =
+
+* All Pro features on 1 site for 6 months, after a quick sign-up with your e-mail. No credit card.
+* Then Pro stays free up to 1,000 recorded sessions a month. When the limit is reached, these Pro modules stop collecting until the next month: session recordings, errors, Core Web Vitals, broken links, forms, click friction and user journeys. Nothing is deleted when the limit is reached, your Pro reports stay open, and the free features keep collecting. Paid Pro plans have no session limit.
+* The Free plugin stays unchanged.
+
+[See Pro plans and prices](https://optiuser.com/opti-behavior/pricing/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=pro-free-1000) | 🚀 [Live Demo](https://demo.optiuser.com/?demo_login=go)
 
 = 🛡️ Privacy & Performance by Design =
 
 * **Self-hosted: visitor data stays on your own server.** No third-party analytics cloud: analytics data is not sold or shared with external behavior platforms.
 * **Privacy controls** – cookie-free anonymous tracking by default, IP anonymization, retention settings and uninstall cleanup options. Full Tracking mode uses cookies only after the visitor accepts the consent banner, and the `[opti_behavior_cookie_settings]` shortcode lets visitors change or withdraw their choice at any time.
 * **Hybrid Storage** – high-volume analytics events are stored in files instead of the database. Database size [measured on one production site](https://optiuser.com/blog/wordpress-analytics-plugin-database-size/).
+* **Choose where your data lives** – move Opti-Behavior's analytics tables to a separate database and its files to a folder you pick (even on another disk), from Settings → Storage or with constants in `wp-config.php`. Your main WordPress database stays small and fast, the analytics data is easy to back up and move on its own, and "Bring my data back" returns it in one click. Backups keep working: data recorded between a backup and a restore is preserved.
 * **Lightweight tracking** – minified trackers loaded with `defer`. We measured PageSpeed on a test page with the plugin on and off: [see the article](https://optiuser.com/blog/analytics-plugin-slow-down-wordpress/).
 * **WooCommerce ready** – analyze product pages, carts, checkout funnels and revenue-focused experiments.
 
@@ -110,7 +117,7 @@ That's it! Opti-Behavior works out of the box with smart defaults.
 
 = What happens after the 6-month Pro trial? =
 
-All of Pro is free for 6 months on 1 site, after a quick sign-up with your e-mail, with unlimited sessions and no credit card. Then Pro stays free up to 1,000 recorded sessions a month (spam and bot visits included). When the limit is reached, all Pro data collection pauses until the next month (Pro screens stay visible): nothing is deleted, and the free features keep working. Your visitor data is stored on your own server. [See the plans](https://optiuser.com/opti-behavior/pricing/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=pro-free-1000)
+All of Pro is free for 6 months on 1 site, after a quick sign-up with your e-mail, with unlimited sessions and no credit card. Then Pro stays free up to 1,000 recorded sessions a month. When the limit is reached, these Pro modules stop collecting until the next month: session recordings, errors, Core Web Vitals, broken links, forms, click friction and user journeys. Nothing is deleted when the limit is reached, your Pro reports stay open, and the free features keep collecting. Paid Pro plans have no session limit. Your visitor data is stored on your own server. [See the plans](https://optiuser.com/opti-behavior/pricing/?utm_source=wordpress.org&utm_medium=readme&utm_campaign=pro-free-1000)
 
 = Is there a live demo I can try? =
 
@@ -215,7 +222,7 @@ Matomo is a self-hosted web analytics platform. Opti-Behavior focuses on behavio
 
 = Are there any session or pageview limits? =
 
-There are no artificial SaaS-style session caps in the plugin. Your practical limit is your own server storage, database capacity, and retention settings.
+The free plugin has no session cap: your practical limit is your own server storage, database capacity and retention settings. Pro is free for 6 months on 1 site with unlimited sessions, then free up to 1,000 recorded sessions a month. Paid Pro plans have no session limit.
 
 = Can I export my data? =
 
@@ -286,7 +293,9 @@ Free users can use the WordPress.org support forum. Pro users get priority suppo
 
 Hotjar is a trademark of Hotjar Ltd. Microsoft and Clarity are trademarks of Microsoft Corporation. Opti-Behavior is not affiliated with or endorsed by them.
 
-== External Services ==
+== Other Notes ==
+
+= External Services =
 
 This plugin may connect to external services in limited circumstances:
 
@@ -353,7 +362,7 @@ This plugin may connect to external services in limited circumstances:
 * Service: https://optiuser.com/
 * Privacy Policy: https://optiuser.com/privacy-policy/
 
-**Important Note:** Visitor analytics data (pages, clicks, sessions) is stored locally on your WordPress server. The services above serve only the optional geographic features (optional update of the included DB-IP Lite country database, OpenStreetMap tiles), the optional daily status message and announcements, and Pro licence management. The visitor's IP address is not sent to any geolocation service: the country is looked up on your own server.
+**Important Note:** Visitor analytics data (pages, clicks, sessions) is stored locally on your WordPress server. The services above serve only the optional geographic features, the optional daily status message and Pro licence management. The visitor's IP address is never sent to a geolocation service: the country is looked up on your own server.
 
 == Screenshots ==
 
@@ -393,7 +402,31 @@ This plugin may connect to external services in limited circumstances:
 
 == Changelog ==
 
-= 1.11.0 - 2026-11-09 =
+= 1.11.1 - 2026-11-20 =
+* **Feature:** Storage — choose where your data lives. Move Opti-Behavior's analytics tables to a separate database and its files to a folder you pick (even another disk), from Settings → Storage or with constants in `wp-config.php` (`OPTI_BEHAVIOR_DB_HOST/NAME/USER/PASSWORD/PREFIX` and `OPTI_BEHAVIOR_DATA_DIR`). Your main WordPress database stays small and fast, the analytics data is easy to back up and move on its own, and "Bring my data back" returns it in one click — data recorded between a backup and a restore is preserved.
+* **Fix (security):** Heatmap capture mode can no longer be triggered through a crafted front-end link. The capture script is enqueued only for a logged-in administrator with a valid nonce, and it no longer takes its asset URL from the page address (cross-site scripting reported by Patchstack).
+* **Fix:** Storage: "Reclaim this space now" gives honest figures. A table with no rows to reclaim says so instead of promising space that cannot come back, the estimate uses the space the server can really free, and the table list shows why a table is skipped.
+* **Fix:** Storage: the progress of a move (data folder and database) advances by itself. The bar, the figures and the step no longer wait for a page reload.
+* **Fix:** Storage: "Bring my data back" is no longer blocked by the tables an earlier copy left behind. The old tables are replaced through staging tables, with a clear choice on screen, and the WP-CLI command accepts --replace-old.
+* **Improvement:** Storage screen: the space reclaim card is clearer — the figures, the table list with its state, a live progress bar and a folded rebuild log.
+* **Fix:** Uninstalling the plugin now removes everything it created (the storage options and the background tasks left behind), and the wordpress.org plugin page is no longer cut short.
+* **Fix:** Storage: copying your data to a separate database now survives live traffic. A refused connection is retried, the copy keeps verifying until the tables stop moving, a chunk that failed goes back to catch-up, and the Storage screen shows the real state of the copy instead of a progress bar that looks stuck.
+* **Fix:** Storage: a site that uses a separate database no longer leaks connections to it. Handles are reused, the number of open connections is capped, and the connection test closes everything it opens, so the second database no longer answers "Too many connections".
+* **Improvement:** Background mode: the table migration, the data folder move and the size cap now share one work budget, so a copy running in the background keeps the site fast.
+* **Improvement:** Smaller footprint: redundant pageview indexes are dropped and the page URL index is narrowed; the Storage screen gives an honest folder size estimate and copy time, and retention and A/B cleanup wait while a database copy runs.
+* **Fix:** The wordpress.org figures strip always shows its four numbers.
+* **Fix (privacy):** Advertising click IDs in page addresses (fbclid, gclid, msclkid, ttclid, twclid, yclid and similar) are replaced by "1" before anything is stored, so the value that identifies a single ad click is never kept. Visits from ads are still classified as before.
+* **Fix:** The 15-minute heatmap sync check no longer holds up the other scheduled tasks of the site: it stops at its time budget and never runs twice at the same time.
+* **Fix:** Data retention deletes old rows in batches of 1,000, and never runs OPTIMIZE TABLE on its own on a table larger than 256 MB; the Storage log says which table was skipped.
+* **Fix:** On sites with plain permalinks (addresses like ?p=12 or ?page_id=2), every page opened now counts as a page view. Before, a visit of several pages was stored as one page view, so page views, bounce rate and top pages were wrong.
+* **Fix:** The Cleanup History log keeps the latest lines of each task type: a long database copy no longer pushes out the retention lines.
+* **Fix:** The one-off conversion of old scroll and mouse-move rows into per-visit counters is crash-safe: it takes a lock so two rounds never overlap, works in small chunks, and saves its progress with the counters, so a crash or a timeout resumes where it stopped without counting a visit twice.
+* **Improvement:** Storage screen: the page no longer reloads itself. Each block updates on its own, the message stays inside the block it belongs to, the progress advances by itself, and each block has one main button (one button starts the whole move, data folder and database).
+* **Improvement:** Storage: the disk space freed by a purge is given back to the server. One table is rebuilt per night, only if the server has enough free space for it, with a "Reclaim this space now" button on the Storage screen and a line in the Cleanup History log saying which table was rebuilt and how much space came back.
+* **Fix:** The automatic daily clean-up could delete recent page views. It now only removes data older than the retention period you set.
+Full details of this release: changelog.txt (in the plugin folder) / [https://optiuser.com/opti-behavior/changelog/](https://optiuser.com/opti-behavior/changelog/)
+
+= 1.11.0 - 2026-11-06 =
 * **Feature:** Opti-Behavior Pro stays free after the 6-month trial, up to 1,000 recorded sessions a month on 1 site. When the limit is reached, all Pro data collection pauses until the next month: the Pro screens and the data already collected stay visible, nothing is deleted, and the free features keep working.
 * **Feature:** Pro in one click: give your e-mail address and your site address, and the trial key, the download link and a link to set your password arrive by e-mail.
 * **Feature:** Traffic: new "Audience Insights / AI" row with three widgets. "Which AIs read your site" shows the AI robots by company. "What AI reads and who it sends" lists the 50 most-read pages (with the total number of pages read), the AI passes of each page and the visitors that AI assistants sent to it. "Why AIs visit" shows the intent of the AI passes. The filter panel narrows "Visitors sent". A robot has no country or device, so AI passes follow the period only.
@@ -440,67 +473,15 @@ This plugin may connect to external services in limited circumstances:
 * **Fix:** Pro: the "Where visitors click" panel of Page X-Ray no longer shows an empty broken image on pages without a saved picture.
 
 = 1.10.1 - 2026-10-20 =
-* **New:** Shop screen for WooCommerce sites (menu Opti-Behavior > Shop): product views, adds to cart, checkouts and paid orders, and the lost visits of each product (product views that did not lead to an add to cart), worst product first. The shop counters store no order number, customer name, e-mail address or coupon code.
-* **New:** "Shop" block in the scheduled e-mail report on WooCommerce sites: product views, adds to cart, paid orders and failed payments of the report period compared with the period before, the three products that lose the most visits and a link to the Shop screen. No block when nothing was counted.
-* **New:** Print or save as PDF a site report from Opti-Behavior > Reports. It opens with a Summary (traffic tiles and the three most costly issues), then one section for each part of your site that has data: Traffic, Shop, Clicks and errors, Busiest time, Journeys and funnels, A/B tests. Charts have round graduations. A "Site report" link in the header of Traffic and Smart Insights opens it with the same period.
-* **New:** Optional "Made with Opti-Behavior" line at the end of a report, off by default.
-* **New:** The country of a visitor now comes from a free local database (DB-IP Lite) included in the plugin, in every privacy mode: the visitor IP address is no longer sent to ip-api.com / ipwho.is. Countries work right after activation, with no download; an optional monthly update is in Settings > Traffic & Behavior > Country database. IP Geolocation by DB-IP.
-* **New:** Traffic Channel filter: visits from ChatGPT, Perplexity, Claude and Copilot have their own channel, "AI Assistants". They were counted in "Organic Search", which goes down by the same number, also for past periods (nothing is lost, the visits are reclassified when the report is read). A link carrying utm_source=chatgpt.com, perplexity, claude.ai or copilot.microsoft.com counts there too, even without a referrer; a paid click stays in "Paid Ads".
-* **New:** Smart Insights: without Pro, the "Page X-Ray" tab now shows a real preview: your three most visited pages of the period (20 visits or more), each with a health score and the headline of its first problem, computed from the data the free plugin collects (bounce, scroll depth, clicks, funnels). The full report stays in Opti-Behavior Pro.
-* **New:** Traffic and Heatmaps: during the first days, a box at the top says whether visits are received (waiting, warning or error, with the action to take); a site installed for more than 7 days that has visits shows no box. The License & Quota tab gets an "Already have a Pro trial or license?" block with an "Open My account" link (no address and no parameter in the link).
-* **New:** With Opti-Behavior Pro installed, when its licence could not be confirmed, the Recordings, User Journeys, Errors and Forms pages show the reason, a "Re-check licence" button and a link to the License & Quota tab, instead of an empty or upgrade page. The menu shows an amber dot.
-* **New:** Scheduled e-mail report, new design: the key figures first (visits, page views, time per visit, bounce, with their change), the three most costly issues, top sources, devices and most viewed pages, the most clicked element with a link to its heatmap, the Shop block and an A/B test block, each with one "What it means / What to do" sentence. A summary subject line and inbox preview, a plain-text version, a layout for phones and dark mode.
-* **New:** Top Pages shows the page views of each page. The Traffic export includes the campaigns.
-* **New:** The Opti-Behavior brand mark at the top of the Opti-Behavior screens, of the reports and of the report e-mails.
-* **Improved:** Deactivation survey: a "Skip & Deactivate" button, a sentence that says what is sent to optiuser.com if you submit, and two new reasons. The Deactivate click never waits when optiuser.com cannot be reached.
-* **Improved:** Clearer wording and layout: "Anonymous Mode" is now "Cookieless mode (pseudonymised, 24 h)" with a note that GDPR still applies, the heatmap "AI Insights" panel is "Top Clicked Elements", the Setup check puts an action that is needed on its own band, Danger Zone shows one card per action with the size of each Full Reset category, and the Country database card shows its status, a monthly-update switch and an "Update now" button.
-* **Improved:** Smart Insights: severity is the coloured left edge of a card, the floating Insights button keeps your choice, and the "How it works" strip is open on the first visit only. On WooCommerce sites the data-retention line also names the store events.
-* **Improved:** Review request: shown only after an administrator has seen their own data (a heatmap with clicks, or a funnel report with entries), never before 48 hours after install and never next to another Opti-Behavior banner, with "Leave a review", "Maybe later" and "Don't ask again".
-* **Improved:** Traffic, reports and report e-mails: the change of a rate (bounce, scroll depth) is in points, the change of a count in percent, and "new" replaces a made-up +100% when the previous period has too few days.
-* **Improved:** Funnels created by the plugin itself are marked "Suggested" with a "Confirm" button, and are not counted in Smart Insights, Page X-Ray or the reports until you confirm them. Smart Insights funnel step names are readable, each card links to its main report, and an open card that an updated rule no longer finds is closed.
-* **Improved:** Display: the realtime map fits every visitor, the Traffic chips are never cut, the Heatmaps list has clearer folder and device labels with one sort arrow, and every new screen, report and e-mail text is translated in French, German, Spanish, Italian and Brazilian Portuguese.
-* **Fix:** www.example.com and example.com are now one page in Top Pages and in the Page X-Ray preview. Another sub-domain stays its own site.
-* **Fix:** An address under the search permalink base (for example /search/term/) is a search page, like ?s=. It leaves the Page X-Ray preview and its heatmap follows the archive rule.
-* **Fix:** The country is no longer guessed from the browser language (it was often wrong, e.g. "United States" for any en-US browser). Without Cloudflare and without the country database it shows "Unknown". The language itself is still recorded.
-* **Fix:** Time per page and per visit: a page view counts 30 minutes at most and a visit 4 hours at most, so a tab left open no longer inflates the averages. Older data is read the same way; nothing is rewritten.
-* **Fix:** Same figures everywhere: funnels count entries from real visits only (spam setting of the site), the admin menu, the Smart Insights screen and the site report show the same number of open problems, "the three most costly issues" uses the open cards that overlap the period, and the report e-mail matches the Traffic screen for scroll depth, referrers and Top pages rows.
-* **Fix:** Traffic: the Top Page and Top referrer chips show the first row of their widget. Shop: an add to cart from a plain link (?add-to-cart=) is counted when the visitor comes from a page of your site, and a product with adds to cart but no measured product view shows "Not measured" instead of 0.
-* **Fix:** The short site report no longer shows the Pro line when Opti-Behavior Pro is active, and the "could not initialize" card of the License & Quota tab is only shown when Pro is loaded.
-* **Privacy:** Without consent, nothing personal is read or stored: the tracker no longer reads the time zone or the browser language on the device (the language comes from the Accept-Language header), the anonymous daily salt is random and deleted the next day, and the cached region, city and time zone of another visitor on the same IP address are never reused. Pro session-linked shop events need Full mode and consent; anonymous mode keeps daily counters only.
-* **Privacy:** IP addresses: the bot log and the older session-start path keep the whole address only in Full Tracking mode (elsewhere the network part only, IPv4 /24, IPv6 /48), the geolocation cache key is no longer the bare address, and realtime visitors, the Traffic export and Top Engaged Users never show a whole address or a login name.
-* **Privacy:** Page addresses: WooCommerce order numbers and parameters with a secret name (password reset key, reset token, API key...) are removed from stored addresses, Top Pages and exports. The pages are still counted, so a funnel step on the order received page keeps working.
-* **Docs:** The readme, the settings and a new suggested privacy policy text (in the WordPress privacy guide) describe the local country database (DB-IP Lite).
-
-= 1.10.0 - 2026-10-10 =
-* **New:** Smart Insights "Things to check": page, funnel, engagement, scroll, mobile bounce and traffic spike cards list the checks behind the problem, each measured on your own data ("Not measured" when there is not enough traffic yet). Cards have a clearer design: severity colour, key figures in tiles, a short story per signal family and a detail panel.
-* **New:** Spam filter: automated visits (headless browsers, scripts) are refused at collection and filtered from every report, even when they arrive with a referrer.
-* **New:** Heatmap detail: hovering a click area shows "N clicks in this area" in the free plugin too, following the Count Bar Display setting. On small sites the Heatmaps list is up to date right away. The Pro feature pages (Recordings, User Journeys, Errors, Forms) explain what each feature does, with the trial button first, and the Pro trial notice can be closed for good.
-* **Changed:** Pro trial: every "Try Pro" / "Upgrade to Pro" link opens the same Pro trial page on optiuser.com in a new tab. The plugin no longer starts a trial in one click and no longer downloads or installs Opti-Behavior Pro; only your site address travels in the link.
-* **Changed:** Welcome screen: the data-sharing question is asked right after activation, only when Free runs alone, and you can decline it; the Pro trial is a separate choice. Settings show "Installation status: Shared / Not shared" with a Change link. Announcement banners are fetched only after you accept the daily status message, or with Pro active.
-* **Changed:** The per-audience segment breakdown and the Weekly CRO Summary are now part of Opti-Behavior Pro. In "How it works" the lines from the active modules to Smart Insights are animated, and an A/B test click goal that is not a CSS selector is refused with a clear message.
-* **Security:** Admin screens (Traffic browsers / referrers / top pages, Smart Insights, A/B test builder) now escape quotes in every value they display, so a crafted browser name, referrer or page title sent by a visitor can no longer run script in the admin. A leftover debug branch of the heatmap data endpoint was removed.
-* **Privacy:** Personal data (e-mail, user name, tokens, keys) is removed from tracked page addresses. Addresses already stored are cleaned in the background.
-* **Performance:** wp-admin no longer waits when api.optiuser.com cannot be reached: the daily status message is sent in the background and the deactivation survey never holds the Deactivate click. Dashboard widget caches are cleared without heavy database queries.
-* **Fix:** Same numbers everywhere: Traffic visitors, new / returning and Top Pages use one set of visits; Smart Insights, funnels and Page X-Ray count the same visits; Top Pages shows one row per page; the Heatmaps list and detail show the same click count.
-* **Fix:** Smart Insights figures: each card shows the loss of its own gap (exit rate, scroll, segment vs all visitors), related cards never repeat the main card's figure, traffic spikes show no loss figure, and old figures are cleared on recalculation.
-* **Fix:** Smart Insights: cards are regenerated once after each plugin update, the briefing stacks on phones, the Severity filter and sort work in every admin language, the Reset button appears with "All statuses", and the detail window moves keyboard focus.
-* **Fix:** Traffic: "% vs last period" shows "—" when there is no previous period, an idle tab no longer inflates the visit duration, the Traffic Channel filter classifies visits exactly like the dashboard, and the review reminder only appears on the plugin's own screens.
-* **Fix:** Heatmaps: Refresh really clears the cached heatmap, deleting data keeps the device and type you were looking at, Reset puts the period back to All time, switching views never shows the previous numbers, heatmaps taken over by URL query variants (?utm=…) are repaired and grouped, a page number past the last page shows the last page, searching keeps your sort and the first click on a column sorts high to low.
-* **Fix:** Funnels: editing a paused funnel keeps it paused, a deleted funnel cannot be saved back, a step without a URL is refused, the report of a paused funnel opens, a failed Re-scan no longer locks the button, and changing period never shows the old numbers.
-* **Fix:** A/B tests: "Declare Best Performer" no longer crowns a variant on a tie or without data, numbers and dates follow your admin language, filter profile labels are translatable, and the onboarding popup sends its answer once.
-* **Fix:** Heatmap image download — on long pages the downloaded PNG showed the clicks shifted and paler than the heatmap on screen. The image now shows every click exactly where the screen does, and very long pages no longer produce an empty image.
-* **Fix:** With Opti-Behavior Pro on a renewed trial (or a licence bought after the trial), the red "Your Pro Trial Has Ended" banner could appear while Pro was working. It is no longer shown when the licence server confirms the licence is active.
-* **Fix:** Smart Insights — "Visitor Confusion Pattern" now compares a page's button clicks with a site average in the same unit, and "quick visit" signals respect the minimum session duration of your spam filter.
-* **Fix:** The code passes the WordPress.org Plugin Check without errors, and the plugin name is the same in the plugin list and on its WordPress.org page.
-
-= 1.9.2.1 - 2026-09-25 =
-* **Security:** Hardening from the WordPress.org security review: funnel events are tied to the visitor's own session cookie and limited per visitor IP, forwarding headers are trusted only from Cloudflare or a reverse proxy on your own network, and no IP address went to a geolocation service before consent.
-* **Fix:** Translation files no longer contain pieces of source code in their translator comments. Translations are unchanged.
-
+Shop counters for WooCommerce, a site report to print or save as PDF (Opti-Behavior > Reports), a new scheduled e-mail report, a Page X-Ray preview and privacy changes: the country comes from a local database included in the plugin.
+Full details of this release: changelog.txt (in the plugin folder) / [https://optiuser.com/opti-behavior/changelog/](https://optiuser.com/opti-behavior/changelog/)
 = Earlier versions =
 Full changelog: changelog.txt (in the plugin folder) / [https://optiuser.com/opti-behavior/changelog/](https://optiuser.com/opti-behavior/changelog/)
 
 == Upgrade Notice ==
+
+= 1.11.1 =
+Security fix (reported by Patchstack): heatmap capture mode can no longer be triggered through a crafted front-end link. Also storage fixes: honest space reclaim figures, moves that progress without reloading the page, "Bring my data back" working even after an earlier copy left old tables behind, copying to a separate database that survives live traffic and uses fewer connections, and a smaller database footprint. Update Opti-Behavior Pro to 1.11.1 too.
 
 = 1.11.0 =
 See which AI robots read your site and how many visitors AI assistants send you, and get the site report in one click. Pro now stays free after the trial, up to 1,000 sessions a month on 1 site, and starts in one click. Update Opti-Behavior Pro to 1.11.0 too.
@@ -540,18 +521,11 @@ Opti-Behavior collects user interaction data to provide analytics insights:
 
 **User Rights:** You have full control over data retention and deletion. Users can request data deletion at any time.
 
-When using this plugin, ensure your site's privacy policy discloses what data is collected, how long it is retained, who has access to it, how users can request deletion, that analytics data is stored locally on your server, and that the visitor's IP address is used on your own server to determine the country (DB-IP Lite database) and is not sent to any third party.
+When using this plugin, make sure your own privacy policy covers the points above: what is collected, how long it is kept, who can access it, and how users request deletion.
 
 == Third-Party Libraries ==
 
-This plugin bundles the following open-source libraries:
-
-* Chart.js 4.4.0, MIT License, https://www.chartjs.org/ - analytics charts and graphs
-* Leaflet 1.9.4, BSD 2-Clause License, https://leafletjs.com/ - real-time visitor map
-* heatmap.js 2.0.5, MIT License, https://www.patrick-wied.at/static/heatmapjs/ - visual heatmaps of user interactions
-* Lucide 0.554.0, ISC License, https://lucide.dev/ - icons of the admin interface
-
-All bundled libraries use GPL-compatible licenses (MIT, BSD 2-Clause, and ISC) and are included locally within the plugin. See THIRD-PARTY-LICENSES.txt in the plugin directory for full license texts.
+This plugin bundles Chart.js 4.4.0 (MIT, charts), Leaflet 1.9.4 (BSD 2-Clause, visitor map), heatmap.js 2.0.5 (MIT, heatmaps) and Lucide 0.554.0 (ISC, admin icons). All use GPL-compatible licenses and are included locally within the plugin. Their versions, home pages and full license texts are in THIRD-PARTY-LICENSES.txt in the plugin directory.
 
 == Credits ==
 

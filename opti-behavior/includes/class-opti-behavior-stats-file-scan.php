@@ -68,8 +68,7 @@ class Opti_Behavior_Stats_File_Scan {
 	 * @return string
 	 */
 	public static function root() {
-		$upload_dir = wp_upload_dir();
-		$root       = trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data';
+		$root = untrailingslashit( Opti_Behavior_Storage_Location::base_dir() );
 
 		/**
 		 * Folder scanned by the Storage Stats file scan.
@@ -517,6 +516,7 @@ class Opti_Behavior_Stats_File_Scan {
 	 */
 	private static function lock() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Plugin table on the routed connection: no WordPress API covers it. Maintenance scan: a cache would hide the rows it has to repair.
 		return '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 0 )', self::lock_name() ) );
 	}
 
@@ -525,6 +525,7 @@ class Opti_Behavior_Stats_File_Scan {
 	 */
 	private static function unlock() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Plugin table on the routed connection: no WordPress API covers it. Maintenance scan: a cache would hide the rows it has to repair.
 		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', self::lock_name() ) );
 	}
 

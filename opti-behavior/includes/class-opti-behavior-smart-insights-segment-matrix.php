@@ -249,8 +249,8 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 				return $this->unavailable( 'scope_not_addressable', $scope, $exclude_spam );
 			}
 
-			$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
-			$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
+			$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
+			$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
 
 			if ( ! $this->table_exists( $pageviews_table ) || ! $this->table_exists( $sessions_table ) ) {
 				return $this->unavailable( 'metrics_tables_missing', $scope, $exclude_spam );
@@ -828,8 +828,8 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 				return $this->unavailable_series( 'scope_not_addressable', $scope, $exclude_spam );
 			}
 
-			$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
-			$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
+			$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
+			$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
 			if ( ! $this->table_exists( $pageviews_table ) || ! $this->table_exists( $sessions_table ) ) {
 				return $this->unavailable_series( 'metrics_tables_missing', $scope, $exclude_spam );
 			}
@@ -1140,8 +1140,8 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 		public function get_dimensions() {
 			global $wpdb;
 
-			$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
-			$visitors_table = $wpdb->prefix . 'optibehavior_visitors';
+			$sessions_table = Opti_Behavior_DB::table( 'sessions' );
+			$visitors_table = Opti_Behavior_DB::table( 'visitors' );
 			$dimensions     = array();
 
 			if ( $this->column_exists( $visitors_table, 'device_type' ) ) {
@@ -1655,8 +1655,8 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 				return $empty;
 			}
 
-			$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
-			$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
+			$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
+			$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
 			$halves          = array(
 				'early' => '<',
 				'late'  => '>=',
@@ -1943,8 +1943,8 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 		protected function get_aggregate_select( $cta ) {
 			global $wpdb;
 
-			$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
-			$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
+			$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
+			$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
 
 			$bounce_expr = $this->column_exists( $sessions_table, 'is_bounce' )
 				? 'COUNT(DISTINCT CASE WHEN s.is_bounce = 1 THEN pv.session_id END)'
@@ -1979,9 +1979,9 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 		protected function get_from_clause( $with_visitors, $cta ) {
 			global $wpdb;
 
-			$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
-			$sessions_table  = $wpdb->prefix . 'optibehavior_sessions';
-			$visitors_table  = $wpdb->prefix . 'optibehavior_visitors';
+			$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
+			$sessions_table  = Opti_Behavior_DB::table( 'sessions' );
+			$visitors_table  = Opti_Behavior_DB::table( 'visitors' );
 
 			$sql = "FROM {$pageviews_table} pv INNER JOIN {$sessions_table} s ON pv.session_id = s.id";
 
@@ -2015,7 +2015,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 				return $empty;
 			}
 
-			$events_table = $wpdb->prefix . 'optibehavior_events';
+			$events_table = Opti_Behavior_DB::table( 'events' );
 			if ( ! $this->table_exists( $events_table ) || ! $this->column_exists( $events_table, 'session_id' ) ) {
 				return $empty;
 			}
@@ -2052,7 +2052,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 		protected function get_cta_case_expression( $alias ) {
 			global $wpdb;
 
-			$events_table = $wpdb->prefix . 'optibehavior_events';
+			$events_table = Opti_Behavior_DB::table( 'events' );
 			$pre          = $alias ? $alias . '.' : '';
 			$conditions   = array();
 
@@ -2086,7 +2086,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 		protected function get_source_expression() {
 			global $wpdb;
 
-			$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
+			$sessions_table = Opti_Behavior_DB::table( 'sessions' );
 			$has_utm        = $this->column_exists( $sessions_table, 'utm_source' );
 			$has_referrer   = $this->column_exists( $sessions_table, 'referrer' );
 
@@ -2221,7 +2221,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 				'values' => array(),
 			);
 
-			$pageviews_table = $wpdb->prefix . 'optibehavior_pageviews';
+			$pageviews_table = Opti_Behavior_DB::table( 'pageviews' );
 			if ( ! $this->column_exists( $pageviews_table, 'view_time' ) ) {
 				return $empty;
 			}
@@ -2428,7 +2428,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 			global $wpdb;
 
 			if ( ! array_key_exists( $table, $this->table_cache ) ) {
-				$this->table_cache[ $table ] = (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+				$this->table_cache[ $table ] = (bool) Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
 			}
 
 			return $this->table_cache[ $table ];
@@ -2446,10 +2446,10 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 
 			$key = $table . '.' . $column;
 			if ( ! array_key_exists( $key, $this->column_cache ) ) {
-				$this->column_cache[ $key ] = (bool) $wpdb->get_var(
+				$this->column_cache[ $key ] = (bool) Opti_Behavior_DB::db()->get_var(
 					$wpdb->prepare(
 						'SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s AND COLUMN_NAME = %s',
-						DB_NAME,
+						Opti_Behavior_DB::name(),
 						$table,
 						$column
 					)

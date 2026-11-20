@@ -214,22 +214,22 @@ class Opti_Behavior_Report_Generator {
 			}
 
 			// Errors
-			if ( ! empty( $this->schedule['include_errors'] ) ) {
+			if ( ! empty( $this->schedule['include_errors'] ) && $this->tables_ready( array( 'errors' ) ) ) {
 				$report['sections']['errors'] = $this->get_errors_data();
 			}
 
 			// Friction events
-			if ( ! empty( $this->schedule['include_friction'] ) ) {
+			if ( ! empty( $this->schedule['include_friction'] ) && $this->tables_ready( array( 'friction' ) ) ) {
 				$report['sections']['friction'] = $this->get_friction_data();
 			}
 
 			// Performance metrics
-			if ( ! empty( $this->schedule['include_performance'] ) ) {
+			if ( ! empty( $this->schedule['include_performance'] ) && $this->tables_ready( array( 'performance' ) ) ) {
 				$report['sections']['performance'] = $this->get_performance_data();
 			}
 
 			// Broken links
-			if ( ! empty( $this->schedule['include_broken_links'] ) ) {
+			if ( ! empty( $this->schedule['include_broken_links'] ) && $this->tables_ready( array( 'broken_links' ) ) ) {
 				$report['sections']['broken_links'] = $this->get_broken_links_data();
 			}
 
@@ -275,7 +275,7 @@ class Opti_Behavior_Report_Generator {
 		global $wpdb;
 		$session_spam_sql = $this->session_spam_sql( 's' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$visits = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}optibehavior_sessions s WHERE s.start_time BETWEEN %s AND %s {$session_spam_sql}", $this->period_start->format( 'Y-m-d H:i:s' ), $this->period_end->format( 'Y-m-d H:i:s' ) ) );
+		$visits = (int) Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s WHERE s.start_time BETWEEN %s AND %s {$session_spam_sql}", $this->period_start->format( 'Y-m-d H:i:s' ), $this->period_end->format( 'Y-m-d H:i:s' ) ) );
 
 		$shop['visits']      = $visits;
 		$shop['atc_suspect'] = isset( $shop['totals']['atc'] ) && Opti_Behavior_Shop_Report::adds_look_suspect( $shop['totals']['atc'], $visits );
@@ -406,16 +406,16 @@ class Opti_Behavior_Report_Generator {
 	 */
 	private function get_ab_test_rows() {
 		global $wpdb;
-		$tests    = $wpdb->prefix . 'optibehavior_ab_tests';
-		$variants = $wpdb->prefix . 'optibehavior_ab_variants';
+		$tests    = Opti_Behavior_DB::table( 'ab_tests' );
+		$variants = Opti_Behavior_DB::table( 'ab_variants' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
-		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $tests ) ) ) !== $tests ) {
+		if ( Opti_Behavior_DB::db()->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $tests ) ) ) !== $tests ) {
 			return array();
 		}
 		$start = $this->period_start->format( 'Y-m-d H:i:s' );
 		$end   = $this->period_end->format( 'Y-m-d H:i:s' );
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT t.name, t.status, t.ended_at, v.name AS winner
 				FROM {$tests} t
@@ -464,12 +464,17 @@ class Opti_Behavior_Report_Generator {
 			: array( 'network_error', 'resource_load_error', 'resource_error', 'broken_link', '404', 'api_error', 'timeout_error', 'cors_error' );
 		$in    = "'" . implode( "', '", array_map( 'esc_sql', $types ) ) . "'";
 		$spam  = $this->session_spam_sql( 's' );
+		if ( ! $this->tables_ready( array( 'errors' ) ) ) {
+			// Free-only install: the errors table is not created until Pro needs
+			// it (OPT-3722). No table, no figure — the block simply leaves it out.
+			return $out;
+		}
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; fixed type list escaped above.
-		$js = $wpdb->get_var(
+		$js = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM {$wpdb->prefix}optibehavior_errors e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'errors' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.occurred_at BETWEEN %s AND %s
 				AND COALESCE(e.error_type, '') NOT IN ({$in})
 				AND LEFT(COALESCE(e.error_type, ''), 5) != 'http_'
@@ -483,6 +488,27 @@ class Opti_Behavior_Report_Generator {
 		}
 
 		return $out;
+	}
+
+	/**
+	 * Do all these tables exist? (OPT-3722)
+	 *
+	 * The tables only Pro writes are not created on a fresh Free-only install,
+	 * so a report section that reads one of them is skipped instead of raising
+	 * a database error.
+	 *
+	 * @since 1.11.2
+	 * @param array $suffixes Table suffixes, e.g. array( 'errors' ).
+	 * @return bool
+	 */
+	private function tables_ready( $suffixes ) {
+		foreach ( (array) $suffixes as $suffix ) {
+			if ( ! Opti_Behavior_DB::table_exists( Opti_Behavior_DB::table( $suffix ) ) ) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -580,7 +606,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Current period stats
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$current = $wpdb->get_row(
+		$current = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(DISTINCT NULLIF(s.visitor_id, '')) as visitors,
@@ -588,7 +614,7 @@ class Opti_Behavior_Report_Generator {
 					SUM(s.page_views) as pageviews,
 					AVG(" . opti_behavior_capped_seconds_sql( 's.duration', 'session' ) . ") as avg_duration,
 					SUM(CASE WHEN s.is_bounce = 1 THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0) as bounce_rate
-				FROM {$wpdb->prefix}optibehavior_sessions s
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				WHERE s.start_time BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$start,
@@ -599,7 +625,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Previous period stats
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$previous = $wpdb->get_row(
+		$previous = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(DISTINCT NULLIF(s.visitor_id, '')) as visitors,
@@ -607,7 +633,7 @@ class Opti_Behavior_Report_Generator {
 					SUM(s.page_views) as pageviews,
 					AVG(" . opti_behavior_capped_seconds_sql( 's.duration', 'session' ) . ") as avg_duration,
 					SUM(CASE WHEN s.is_bounce = 1 THEN 1 ELSE 0 END) * 100.0 / NULLIF(COUNT(*), 0) as bounce_rate
-				FROM {$wpdb->prefix}optibehavior_sessions s
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				WHERE s.start_time BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$prev_start,
@@ -705,7 +731,7 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$pages = $wpdb->get_results(
+		$pages = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					p.id as page_id,
@@ -719,7 +745,7 @@ class Opti_Behavior_Report_Generator {
 								COALESCE(
 									(
 										SELECT MIN(pv_next.view_time)
-										FROM {$wpdb->prefix}optibehavior_pageviews pv_next
+										FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv_next
 										WHERE pv_next.session_id = pv.session_id
 										AND pv_next.session_id <> ''
 										AND pv_next.view_time > pv.view_time
@@ -730,9 +756,9 @@ class Opti_Behavior_Report_Generator {
 						END
 					) as avg_time,
 					AVG(pv.scroll_depth) as avg_scroll
-				FROM {$wpdb->prefix}optibehavior_pageviews pv
-				INNER JOIN {$wpdb->prefix}optibehavior_pages p ON pv.page_id = p.id
-				INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON pv.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+				INNER JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON pv.page_id = p.id
+				INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON pv.session_id = s.id
 				WHERE pv.view_time BETWEEN %s AND %s
 				{$session_spam_sql}
 				GROUP BY p.id
@@ -916,11 +942,11 @@ class Opti_Behavior_Report_Generator {
 		global $wpdb;
 		$session_spam_sql = $this->session_spam_sql( 's' );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$scroll = $wpdb->get_var(
+		$scroll = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT AVG(pv.scroll_depth)
-				FROM {$wpdb->prefix}optibehavior_pageviews pv
-				INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON pv.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
+				INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON pv.session_id = s.id
 				WHERE pv.view_time BETWEEN %s AND %s AND pv.scroll_depth > 0
 				{$session_spam_sql}",
 				$start,
@@ -973,7 +999,7 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					s.referrer AS raw_ref,
@@ -981,7 +1007,7 @@ class Opti_Behavior_Report_Generator {
 					s.utm_medium AS raw_med,
 					s.entry_page AS entry_url,
 					COUNT(DISTINCT s.id) AS cnt
-				FROM {$wpdb->prefix}optibehavior_sessions s
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
 				WHERE s.start_time BETWEEN %s AND %s
 				{$session_spam_sql}
 				GROUP BY s.referrer, s.utm_source, s.utm_medium, s.entry_page",
@@ -1077,11 +1103,11 @@ class Opti_Behavior_Report_Generator {
 
 		// Total clicks
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$total_clicks = $wpdb->get_var(
+		$total_clicks = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM {$wpdb->prefix}optibehavior_events e
-				INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.insert_at BETWEEN %s AND %s
 				AND e.event IN (16, 17)
 				{$session_spam_sql}",
@@ -1092,16 +1118,16 @@ class Opti_Behavior_Report_Generator {
 
 		// Top clicked pages
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$top_clicked = $wpdb->get_results(
+		$top_clicked = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					p.id AS page_id,
 					p.title,
 					p.url,
 					COUNT(e.id) as clicks
-				FROM {$wpdb->prefix}optibehavior_events e
-				INNER JOIN {$wpdb->prefix}optibehavior_pages p ON e.page_id2 = p.id
-				INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				INNER JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id
+				INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.insert_at BETWEEN %s AND %s
 				AND e.event IN (16, 17)
 				{$session_spam_sql}
@@ -1125,12 +1151,12 @@ class Opti_Behavior_Report_Generator {
 
 		// Every clicked page of the period, not the 5 rows above (OPT-1511).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$pages_tracked = $wpdb->get_var(
+		$pages_tracked = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(DISTINCT p.id)
-				FROM {$wpdb->prefix}optibehavior_events e
-				INNER JOIN {$wpdb->prefix}optibehavior_pages p ON e.page_id2 = p.id
-				INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				INNER JOIN " . Opti_Behavior_DB::table( 'pages' ) . " p ON e.page_id2 = p.id
+				INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.insert_at BETWEEN %s AND %s
 				AND e.event IN (16, 17)
 				{$session_spam_sql}",
@@ -1177,7 +1203,7 @@ class Opti_Behavior_Report_Generator {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$rows = $wpdb->get_results(
+		$rows = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					MAX(e.element_tag) AS tag,
@@ -1185,8 +1211,8 @@ class Opti_Behavior_Report_Generator {
 					MAX(e.element_class) AS cls,
 					MAX(e.element_id) AS eid,
 					COUNT(*) AS c
-				FROM {$wpdb->prefix}optibehavior_events e
-				INNER JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'events' ) . " e
+				INNER JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.page_id2 = %d
 				AND e.insert_at BETWEEN %s AND %s
 				AND e.event IN (16, 17)
@@ -1286,14 +1312,14 @@ class Opti_Behavior_Report_Generator {
 		$end   = $this->period_end->format( 'Y-m-d H:i:s' );
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
-		$table_funnels  = $wpdb->prefix . 'opti_behavior_funnels';
-		$table_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
+		$table_funnels  = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
+		$table_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
 		// OPT-1619: a suggested template funnel (not confirmed) is left out of the report.
 		$confirmed_sql = class_exists( 'Opti_Behavior_Funnel_Database' ) ? Opti_Behavior_Funnel_Database::confirmed_sql( 'f' ) : '';
 
 		// Check if tables exist.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$table_exists = $wpdb->get_var(
+		$table_exists = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare( 'SHOW TABLES LIKE %s', $table_funnels )
 		);
 		if ( ! $table_exists ) {
@@ -1310,7 +1336,7 @@ class Opti_Behavior_Report_Generator {
 		// (INNER JOIN there): rows without a session never count (OPT-1596).
 		// The LEFT JOIN stays so a funnel without entries keeps its 0 row.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$funnels = $wpdb->get_results(
+		$funnels = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					f.id,
@@ -1325,7 +1351,7 @@ class Opti_Behavior_Report_Generator {
 				LEFT JOIN {$table_tracking} ft
 					ON f.id = ft.funnel_id
 					AND ft.entry_time BETWEEN %s AND %s
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON ft.session_id = s.id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON ft.session_id = s.id
 				WHERE f.status = 'active'{$confirmed_sql}
 				{$session_spam_sql}
 				GROUP BY f.id, f.name
@@ -1339,7 +1365,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Count total active funnels.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$total_funnels = (int) $wpdb->get_var(
+		$total_funnels = (int) Opti_Behavior_DB::db()->get_var(
 			"SELECT COUNT(*) FROM {$table_funnels} f WHERE f.status = 'active'{$confirmed_sql}"
 		);
 
@@ -1369,15 +1395,15 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$countries = $wpdb->get_results(
+		$countries = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					v.country,
 					v.country_name,
 					COUNT(DISTINCT s.id) as sessions,
 					COUNT(DISTINCT NULLIF(s.visitor_id, '')) as visitors
-				FROM {$wpdb->prefix}optibehavior_sessions s
-				INNER JOIN {$wpdb->prefix}optibehavior_visitors v ON s.visitor_id = v.id
+				FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s
+				INNER JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id
 				WHERE s.start_time BETWEEN %s AND %s
 				{$session_spam_sql}
 				AND v.country IS NOT NULL
@@ -1412,15 +1438,15 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$stats = $wpdb->get_row(
+		$stats = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(*) as total,
 					AVG(r.duration) as avg_duration,
 					SUM(r.watched = 1) as watched,
 					AVG(r.page_count) as avg_pages
-				FROM {$wpdb->prefix}optibehavior_recordings r
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON r.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'recordings' ) . " r
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON r.session_id = s.id
 				WHERE r.start_time BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$start,
@@ -1452,11 +1478,11 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$total = $wpdb->get_var(
+		$total = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM {$wpdb->prefix}optibehavior_errors e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'errors' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.occurred_at BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$start,
@@ -1465,13 +1491,13 @@ class Opti_Behavior_Report_Generator {
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$by_type = $wpdb->get_results(
+		$by_type = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					error_type,
 					COUNT(*) as count
-				FROM {$wpdb->prefix}optibehavior_errors e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'errors' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.occurred_at BETWEEN %s AND %s
 				{$session_spam_sql}
 				GROUP BY error_type
@@ -1484,11 +1510,11 @@ class Opti_Behavior_Report_Generator {
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$unresolved = $wpdb->get_var(
+		$unresolved = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM {$wpdb->prefix}optibehavior_errors e
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON e.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'errors' ) . " e
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON e.session_id = s.id
 				WHERE e.occurred_at BETWEEN %s AND %s
 				{$session_spam_sql}
 				AND e.resolved = 0",
@@ -1557,14 +1583,14 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$stats = $wpdb->get_row(
+		$stats = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(*) as total,
 					SUM(friction_type = 'rage_click') as rage_clicks,
 					SUM(friction_type = 'dead_click') as dead_clicks
-				FROM {$wpdb->prefix}optibehavior_friction f
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON f.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'friction' ) . " f
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON f.session_id = s.id
 				WHERE f.occurred_at BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$start,
@@ -1575,14 +1601,14 @@ class Opti_Behavior_Report_Generator {
 
 		// Top friction elements
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$top_elements = $wpdb->get_results(
+		$top_elements = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					element_selector,
 					friction_type,
 					COUNT(*) as count
-				FROM {$wpdb->prefix}optibehavior_friction f
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON f.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'friction' ) . " f
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON f.session_id = s.id
 				WHERE f.occurred_at BETWEEN %s AND %s
 				{$session_spam_sql}
 				GROUP BY element_selector, friction_type
@@ -1615,7 +1641,7 @@ class Opti_Behavior_Report_Generator {
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$metrics = $wpdb->get_row(
+		$metrics = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					AVG(lcp) as avg_lcp,
@@ -1625,8 +1651,8 @@ class Opti_Behavior_Report_Generator {
 					AVG(inp) as avg_inp,
 					AVG(load_complete) as avg_load_time,
 					SUM(is_slow = 1) * 100.0 / NULLIF(COUNT(*), 0) as slow_percentage
-				FROM {$wpdb->prefix}optibehavior_performance
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON {$wpdb->prefix}optibehavior_performance.session_id = s.id
+				FROM " . Opti_Behavior_DB::table( 'performance' ) . "
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON " . Opti_Behavior_DB::table( 'performance' ) . ".session_id = s.id
 				WHERE measured_at BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$start,
@@ -1658,10 +1684,10 @@ class Opti_Behavior_Report_Generator {
 		$end = $this->period_end->format( 'Y-m-d H:i:s' );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$total = $wpdb->get_var(
+		$total = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM {$wpdb->prefix}optibehavior_broken_links
+				FROM " . Opti_Behavior_DB::table( 'broken_links' ) . "
 				WHERE last_detected BETWEEN %s AND %s",
 				$start,
 				$end
@@ -1669,10 +1695,10 @@ class Opti_Behavior_Report_Generator {
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$open = $wpdb->get_var(
+		$open = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(*)
-				FROM {$wpdb->prefix}optibehavior_broken_links
+				FROM " . Opti_Behavior_DB::table( 'broken_links' ) . "
 				WHERE last_detected BETWEEN %s AND %s
 				AND status = 'open'",
 				$start,
@@ -1682,14 +1708,14 @@ class Opti_Behavior_Report_Generator {
 
 		// Top broken links
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$top_links = $wpdb->get_results(
+		$top_links = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					url,
 					source_url,
 					occurrence_count,
 					http_status
-				FROM {$wpdb->prefix}optibehavior_broken_links
+				FROM " . Opti_Behavior_DB::table( 'broken_links' ) . "
 				WHERE last_detected BETWEEN %s AND %s
 				ORDER BY occurrence_count DESC
 				LIMIT 5",
@@ -1719,12 +1745,12 @@ class Opti_Behavior_Report_Generator {
 		$end   = $this->period_end->format( 'Y-m-d H:i:s' );
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
-		$sp  = $wpdb->prefix . 'optibehavior_session_pages';
-		$ses = $wpdb->prefix . 'optibehavior_sessions';
+		$sp  = Opti_Behavior_DB::table( 'session_pages' );
+		$ses = Opti_Behavior_DB::table( 'sessions' );
 
 		// Total sessions and avg path length.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$stats = $wpdb->get_row(
+		$stats = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(DISTINCT s.id) as total_sessions,
@@ -1747,7 +1773,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Top 5 entry pages.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$entry_pages = $wpdb->get_results(
+		$entry_pages = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT sp.url, COUNT(DISTINCT sp.session_id) as sessions
 				FROM {$sp} sp
@@ -1766,7 +1792,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Top 5 exit pages.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$exit_pages = $wpdb->get_results(
+		$exit_pages = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT sp.url, COUNT(*) as sessions
 				FROM {$sp} sp
@@ -1796,7 +1822,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Depth distribution.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$depth = $wpdb->get_results(
+		$depth = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					CASE
@@ -1859,11 +1885,11 @@ class Opti_Behavior_Report_Generator {
 		$end   = $this->period_end->format( 'Y-m-d H:i:s' );
 		$session_spam_sql = $this->session_spam_sql( 's' );
 
-		$table = $wpdb->prefix . 'optibehavior_form_submissions';
+		$table = Opti_Behavior_DB::table( 'form_submissions' );
 
 		// Check if table exists.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$table_exists = $wpdb->get_var(
+		$table_exists = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare( 'SHOW TABLES LIKE %s', $table )
 		);
 		if ( ! $table_exists ) {
@@ -1872,7 +1898,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Overall KPIs.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$kpis = $wpdb->get_row(
+		$kpis = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT
 					COUNT(*) as form_views,
@@ -1883,7 +1909,7 @@ class Opti_Behavior_Report_Generator {
 					ROUND( AVG(CASE WHEN was_submitted = 1 AND time_to_complete > 0
 						THEN time_to_complete ELSE NULL END), 0 ) as avg_completion_time
 				FROM {$table} f
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON f.session_id = s.id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON f.session_id = s.id
 				WHERE f.created_at BETWEEN %s AND %s
 				{$session_spam_sql}",
 				$start,
@@ -1894,7 +1920,7 @@ class Opti_Behavior_Report_Generator {
 
 		// Top 5 forms by conversion rate (min 5 views).
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-		$top_forms = $wpdb->get_results(
+		$top_forms = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					form_id,
@@ -1905,7 +1931,7 @@ class Opti_Behavior_Report_Generator {
 					ROUND( SUM(CASE WHEN was_submitted = 1 THEN 1 ELSE 0 END) * 100.0
 						/ NULLIF(COUNT(*), 0), 1 ) as conversion_rate
 				FROM {$table} f
-				LEFT JOIN {$wpdb->prefix}optibehavior_sessions s ON f.session_id = s.id
+				LEFT JOIN " . Opti_Behavior_DB::table( 'sessions' ) . " s ON f.session_id = s.id
 				WHERE f.created_at BETWEEN %s AND %s
 				{$session_spam_sql}
 				AND form_id != ''

@@ -337,12 +337,12 @@ class Opti_Behavior_Geo_Country {
 	 * @return string
 	 */
 	public static function dir_path() {
-		$upload = wp_upload_dir( null, false );
-		if ( empty( $upload['basedir'] ) ) {
+		$base = Opti_Behavior_Storage_Location::base_dir();
+		if ( '' === $base ) {
 			return '';
 		}
 
-		$dir = trailingslashit( $upload['basedir'] ) . 'opti-behavior-data/' . self::SUBDIR . '/';
+		$dir = Opti_Behavior_Storage_Location::path( self::SUBDIR . '/' );
 
 		/**
 		 * Folder of the country database (tests point it to a sandbox).

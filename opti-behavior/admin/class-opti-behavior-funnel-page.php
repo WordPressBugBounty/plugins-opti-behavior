@@ -559,11 +559,11 @@ class Opti_Behavior_Funnel_Page {
 
 		// Get all active funnels
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$funnels = $wpdb->get_results(
+		$funnels = Opti_Behavior_DB::db()->get_results(
 			"SELECT id, name, steps FROM {$table_funnels} WHERE status = 'active'",
 			ARRAY_A
 		);
@@ -660,10 +660,10 @@ class Opti_Behavior_Funnel_Page {
 		} else {
 			// Get first active funnel as default.
 			global $wpdb;
-			$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+			$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$default_funnel = $wpdb->get_row(
+			$default_funnel = Opti_Behavior_DB::db()->get_row(
 				"SELECT id FROM {$table_funnels} WHERE status = 'active' ORDER BY created_at ASC LIMIT 1"
 			);
 
@@ -748,9 +748,9 @@ class Opti_Behavior_Funnel_Page {
 
 		$exclude_spam = $this->resolve_spam_exclusion_from_request( $_REQUEST );
 
-		$tracking_table = $wpdb->prefix . 'opti_behavior_funnel_tracking';
-		$sessions_table = $wpdb->prefix . 'optibehavior_sessions';
-		$visitors_table = $wpdb->prefix . 'optibehavior_visitors';
+		$tracking_table = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
+		$sessions_table = Opti_Behavior_DB::table( 'sessions' );
+		$visitors_table = Opti_Behavior_DB::table( 'visitors' );
 
 		$spam_condition = $exclude_spam ? $this->get_spam_session_condition( 's' ) : '';
 		$spam_clause    = ( '' !== $spam_condition ) ? ' AND ' . $spam_condition : '';
@@ -764,7 +764,7 @@ class Opti_Behavior_Funnel_Page {
 
 		$visitor_dim = function ( $column, $limit ) use ( $wpdb, $join_scope, $range_params ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded column/table names from $wpdb->prefix.
-			return $wpdb->get_results( $wpdb->prepare(
+			return Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 				"SELECT v.{$column} AS value, COUNT(DISTINCT t.session_id) AS count {$join_scope} AND v.{$column} IS NOT NULL AND v.{$column} != '' GROUP BY v.{$column} ORDER BY count DESC LIMIT {$limit}",
 				$range_params
 			) );
@@ -772,7 +772,7 @@ class Opti_Behavior_Funnel_Page {
 
 		$session_dim = function ( $column, $limit ) use ( $wpdb, $session_scope, $range_params ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded column/table names from $wpdb->prefix.
-			return $wpdb->get_results( $wpdb->prepare(
+			return Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 				"SELECT s.{$column} AS value, COUNT(DISTINCT t.session_id) AS count {$session_scope} AND s.{$column} IS NOT NULL AND s.{$column} != '' GROUP BY s.{$column} ORDER BY count DESC LIMIT {$limit}",
 				$range_params
 			) );
@@ -783,13 +783,13 @@ class Opti_Behavior_Funnel_Page {
 		$os_list  = $visitor_dim( 'os', 30 );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded table names from $wpdb->prefix.
-		$countries = $wpdb->get_results( $wpdb->prepare(
+		$countries = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT v.country, v.country_name, COUNT(DISTINCT t.session_id) AS count {$join_scope} AND v.country IS NOT NULL AND v.country != '' GROUP BY v.country, v.country_name ORDER BY count DESC LIMIT 100",
 			$range_params
 		) );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Hard-coded table names from $wpdb->prefix.
-		$visitor_type_row = $wpdb->get_row( $wpdb->prepare(
+		$visitor_type_row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare(
 			"SELECT COUNT(DISTINCT CASE WHEN COALESCE(v.visit_count, 1) <= 1 THEN t.session_id END) AS new_count,
 			        COUNT(DISTINCT CASE WHEN COALESCE(v.visit_count, 1) > 1 THEN t.session_id END) AS returning_count
 			 {$join_scope}",
@@ -804,7 +804,7 @@ class Opti_Behavior_Funnel_Page {
 		$traffic_channels = array();
 		if ( '' !== $channel_case ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Static CASE fragment + tables from $wpdb->prefix.
-			$traffic_channels = $wpdb->get_results( $wpdb->prepare(
+			$traffic_channels = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 				"SELECT ({$channel_case}) AS value, COUNT(DISTINCT t.session_id) AS count {$session_scope} GROUP BY value ORDER BY count DESC",
 				$range_params
 			) );
@@ -818,7 +818,7 @@ class Opti_Behavior_Funnel_Page {
 		$site_host = wp_parse_url( home_url(), PHP_URL_HOST );
 		$site_host = $site_host ? preg_replace( '/^www\./i', '', $site_host ) : '';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Tables from $wpdb->prefix, host esc_sql()-escaped.
-		$referrers = $wpdb->get_results( $wpdb->prepare(
+		$referrers = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
 			"SELECT REPLACE(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(REPLACE(s.referrer, 'https://', ''), 'http://', ''), '/', 1), '?', 1), 'www.', '') AS value,
 			        COUNT(DISTINCT t.session_id) AS count
 			 {$session_scope}
@@ -960,15 +960,15 @@ class Opti_Behavior_Funnel_Page {
 	 */
 	private function get_user_funnel_analytics( $funnel_id, $start_date, $end_date, $filter = 'all', $country = 'all', array $advanced_filters = array() ) {
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
-		$table_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
-		$table_sessions = $wpdb->prefix . 'optibehavior_sessions';
-		$table_visitors = $wpdb->prefix . 'optibehavior_visitors';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
+		$table_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
+		$table_sessions = Opti_Behavior_DB::table( 'sessions' );
+		$table_visitors = Opti_Behavior_DB::table( 'visitors' );
 
 		// Get funnel definition.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$funnel = $wpdb->get_row(
+		$funnel = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT * FROM {$table_funnels} WHERE id = %d AND status IN ('active', 'suspended')",
 				$funnel_id
@@ -1045,7 +1045,7 @@ class Opti_Behavior_Funnel_Page {
 		// Get all tracking records in date range.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$total_entries = $wpdb->get_var(
+		$total_entries = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(DISTINCT t.session_id)
 				FROM {$table_tracking} t
@@ -1076,7 +1076,7 @@ class Opti_Behavior_Funnel_Page {
 			// Count sessions that reached this step or beyond.
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$completed = $wpdb->get_var(
+			$completed = Opti_Behavior_DB::db()->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(DISTINCT t.session_id)
 					FROM {$table_tracking} t
@@ -1109,7 +1109,7 @@ class Opti_Behavior_Funnel_Page {
 		// Get completed count (sessions that completed all steps).
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$completed = $wpdb->get_var(
+		$completed = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(DISTINCT t.session_id)
 				FROM {$table_tracking} t
@@ -1310,14 +1310,14 @@ class Opti_Behavior_Funnel_Page {
 	 */
 	private function get_funnel_analytics( $start_date, $end_date ) {
 		global $wpdb;
-		$table_sessions = $wpdb->prefix . 'optibehavior_sessions';
-		$table_events = $wpdb->prefix . 'opti_behavior_events';
+		$table_sessions = Opti_Behavior_DB::table( 'sessions' );
+		$table_events = Opti_Behavior_DB::table( 'opti_behavior_events' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// Get all sessions in date range.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$total_sessions = $wpdb->get_var(
+		$total_sessions = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
 				"SELECT COUNT(DISTINCT session_id)
 				FROM {$table_sessions}
@@ -1366,13 +1366,13 @@ class Opti_Behavior_Funnel_Page {
 	 */
 	private function calculate_funnel_steps( $start_date, $end_date ) {
 		global $wpdb;
-		$table_sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$table_sessions = Opti_Behavior_DB::table( 'sessions' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// Get session page counts distribution.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$page_depth_data = $wpdb->get_results(
+		$page_depth_data = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					page_count,
@@ -1449,12 +1449,12 @@ class Opti_Behavior_Funnel_Page {
 	 */
 	private function get_top_entry_pages( $start_date, $end_date, $limit = 10 ) {
 		global $wpdb;
-		$table_sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$table_sessions = Opti_Behavior_DB::table( 'sessions' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					entry_page,
@@ -1497,12 +1497,12 @@ class Opti_Behavior_Funnel_Page {
 	 */
 	private function get_top_exit_pages( $start_date, $end_date, $limit = 10 ) {
 		global $wpdb;
-		$table_sessions = $wpdb->prefix . 'optibehavior_sessions';
+		$table_sessions = Opti_Behavior_DB::table( 'sessions' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$results = $wpdb->get_results(
+		$results = Opti_Behavior_DB::db()->get_results(
 			$wpdb->prepare(
 				"SELECT
 					exit_page,
@@ -1614,12 +1614,12 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$funnels = $wpdb->get_results(
+		$funnels = Opti_Behavior_DB::db()->get_results(
 			"SELECT id, name, description, steps, status, created_at
 			FROM {$table_funnels}
 			WHERE status = 'active'
@@ -1674,12 +1674,12 @@ class Opti_Behavior_Funnel_Page {
 		$date_range = $this->calculate_date_range( $period, $start_date, $end_date );
 
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$funnels = $wpdb->get_results(
+		$funnels = Opti_Behavior_DB::db()->get_results(
 			"SELECT id, name, description, steps, status
 			FROM {$table_funnels}
 			WHERE status IN ( 'active', 'suspended' )
@@ -1850,12 +1850,12 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$funnel = $wpdb->get_row(
+		$funnel = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT id, name, description, steps, status, created_at
 				FROM {$table_funnels}
@@ -1924,9 +1924,9 @@ class Opti_Behavior_Funnel_Page {
 		$status = 'active';
 		if ( $funnel_id > 0 ) {
 			global $wpdb;
-			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Custom table, id bound via prepare(); real-time read.
-			$current_status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}opti_behavior_funnels WHERE id = %d", $funnel_id ) );
-			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Custom table named by Opti_Behavior_DB::table(), id bound via prepare(); real-time read.
+			$current_status = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT status FROM " . Opti_Behavior_DB::table( 'opti_behavior_funnels' ) . " WHERE id = %d", $funnel_id ) );
+			// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
 			if ( null === $current_status || 'deleted' === $current_status ) {
 				wp_send_json_error( array( 'message' => __( 'Funnel not found', 'opti-behavior' ) ) );
 			}
@@ -2005,7 +2005,7 @@ class Opti_Behavior_Funnel_Page {
 		global $wpdb;
 		$urls = array();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from $wpdb->prefix; one bounded read after a save.
-		$rows = $wpdb->get_col( "SELECT url FROM {$wpdb->prefix}optibehavior_pages ORDER BY id DESC LIMIT 200" );
+		$rows = Opti_Behavior_DB::db()->get_col( "SELECT url FROM " . Opti_Behavior_DB::table( 'pages' ) . " ORDER BY id DESC LIMIT 200" );
 		foreach ( is_array( $rows ) ? $rows : array() as $url ) {
 			$url = (string) $url;
 			if ( '' !== $url && $this->url_matches_pattern( $url, (string) $step['url_pattern'], (string) $step['match_type'] ) ) {
@@ -2181,7 +2181,7 @@ class Opti_Behavior_Funnel_Page {
 	 */
 	public function persist_funnel( array $data, $funnel_id = 0 ) {
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		$funnel_id = max( 0, (int) $funnel_id );
 
@@ -2244,7 +2244,7 @@ class Opti_Behavior_Funnel_Page {
 		if ( $funnel_id > 0 ) {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// Update existing funnel.
-			$result = $wpdb->update(
+			$result = Opti_Behavior_DB::db()->update(
 				$table_funnels,
 				$row,
 				array( 'id' => $funnel_id ),
@@ -2259,7 +2259,7 @@ class Opti_Behavior_Funnel_Page {
 		} else {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// Insert new funnel.
-			$result = $wpdb->insert(
+			$result = Opti_Behavior_DB::db()->insert(
 				$table_funnels,
 				$row,
 				$formats
@@ -2270,7 +2270,7 @@ class Opti_Behavior_Funnel_Page {
 				return new WP_Error( 'opti_behavior_funnel_insert_failed', 'Funnel could not be saved' );
 			}
 
-			$funnel_id = (int) $wpdb->insert_id;
+			$funnel_id = (int) Opti_Behavior_DB::db()->insert_id;
 		}
 
 		// The funnel list + steps are baked into every frontend page as the
@@ -2586,11 +2586,11 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// Soft delete by setting status to 'deleted'.
-		$wpdb->update(
+		Opti_Behavior_DB::db()->update(
 			$table_funnels,
 			array( 'status' => 'deleted' ),
 			array( 'id' => $funnel_id ),
@@ -2641,10 +2641,10 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$updated = $wpdb->update(
+		$updated = Opti_Behavior_DB::db()->update(
 			$table_funnels,
 			array( 'status' => $status ),
 			array( 'id' => $funnel_id ),
@@ -2696,9 +2696,9 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Custom table, id bound via prepare(); real-time read.
-		$current_status = $wpdb->get_var( $wpdb->prepare( "SELECT status FROM {$wpdb->prefix}opti_behavior_funnels WHERE id = %d", $funnel_id ) );
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Custom table named by Opti_Behavior_DB::table(), id bound via prepare(); real-time read.
+		$current_status = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT status FROM " . Opti_Behavior_DB::table( 'opti_behavior_funnels' ) . " WHERE id = %d", $funnel_id ) );
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
 		if ( null === $current_status || 'deleted' === $current_status ) {
 			wp_send_json_error( array( 'message' => __( 'Funnel not found', 'opti-behavior' ) ) );
 		}
@@ -2742,11 +2742,11 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		$table_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
+		$table_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// Delete all tracking data for this funnel (but keep the funnel configuration)
-		$deleted = $wpdb->delete(
+		$deleted = Opti_Behavior_DB::db()->delete(
 			$table_tracking,
 			array( 'funnel_id' => $funnel_id ),
 			array( '%d' )
@@ -2796,14 +2796,14 @@ class Opti_Behavior_Funnel_Page {
 		}
 
 		global $wpdb;
-		$table_funnels = $wpdb->prefix . 'opti_behavior_funnels';
-		$table_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
+		$table_funnels = Opti_Behavior_DB::table( 'opti_behavior_funnels' );
+		$table_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// Get funnel definition.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$funnel = $wpdb->get_row(
+		$funnel = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT steps FROM {$table_funnels} WHERE id = %d AND status = 'active'",
 				$funnel_id
@@ -2975,8 +2975,8 @@ class Opti_Behavior_Funnel_Page {
 			global $wpdb;
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
-			$active_funnels = $wpdb->get_results(
-				"SELECT id, steps FROM {$wpdb->prefix}opti_behavior_funnels WHERE status = 'active' LIMIT 50",
+			$active_funnels = Opti_Behavior_DB::db()->get_results(
+				"SELECT id, steps FROM " . Opti_Behavior_DB::table( 'opti_behavior_funnels' ) . " WHERE status = 'active' LIMIT 50",
 				ARRAY_A
 			);
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -3181,7 +3181,7 @@ class Opti_Behavior_Funnel_Page {
 		unset( $matched_step ); // Intentionally ignored â€” see docblock.
 
 		global $wpdb;
-		$table_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
+		$table_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
 
 		if ( empty( $steps ) || ! is_array( $steps ) ) {
 			return null;
@@ -3191,7 +3191,7 @@ class Opti_Behavior_Funnel_Page {
 		// Check if tracking already exists for this session and funnel.
 		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-		$tracking = $wpdb->get_row(
+		$tracking = Opti_Behavior_DB::db()->get_row(
 			$wpdb->prepare(
 				"SELECT * FROM {$table_tracking} WHERE session_id = %s AND funnel_id = %d",
 				$session_id,
@@ -3221,7 +3221,7 @@ class Opti_Behavior_Funnel_Page {
 			$is_completed  = ( $advanced_step === count( $steps ) ) ? 1 : 0;
 
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-			$wpdb->update(
+			Opti_Behavior_DB::db()->update(
 				$table_tracking,
 				array(
 					'current_step'      => $advanced_step,
@@ -3258,7 +3258,7 @@ class Opti_Behavior_Funnel_Page {
 		$is_completed = ( 1 === count( $steps ) ) ? 1 : 0;
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
-		$wpdb->insert(
+		Opti_Behavior_DB::db()->insert(
 			$table_tracking,
 			array(
 				'session_id'        => $session_id,
@@ -3483,9 +3483,9 @@ class Opti_Behavior_Funnel_Page {
 		$date_range = $this->calculate_date_range( $period, $start_date, $end_date );
 
 		global $wpdb;
-		$table_sessions = $wpdb->prefix . 'optibehavior_sessions';
-		$table_visitors = $wpdb->prefix . 'optibehavior_visitors';
-		$table_tracking = $wpdb->prefix . 'opti_behavior_funnel_tracking';
+		$table_sessions = Opti_Behavior_DB::table( 'sessions' );
+		$table_visitors = Opti_Behavior_DB::table( 'visitors' );
+		$table_tracking = Opti_Behavior_DB::table( 'opti_behavior_funnel_tracking' );
 		$exclude_spam   = $this->resolve_spam_exclusion_from_request();
 		$spam_condition = $exclude_spam ? $this->get_spam_session_condition( 's' ) : '';
 		$spam_where     = '' !== $spam_condition ? ' AND ' . $spam_condition : '';
@@ -3496,7 +3496,7 @@ class Opti_Behavior_Funnel_Page {
 			// Only get countries that have tracking data for this specific funnel in the date range
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$countries = $wpdb->get_results(
+			$countries = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT DISTINCT v.country, v.country_name
 					FROM {$table_visitors} v
@@ -3522,7 +3522,7 @@ class Opti_Behavior_Funnel_Page {
 			// Fallback: get all countries with any session data
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
 			// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
-			$countries = $wpdb->get_results(
+			$countries = Opti_Behavior_DB::db()->get_results(
 				"SELECT DISTINCT v.country, v.country_name
 				FROM {$table_visitors} v
 				INNER JOIN {$table_sessions} s ON v.id = s.visitor_id

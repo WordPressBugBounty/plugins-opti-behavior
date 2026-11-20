@@ -194,10 +194,10 @@ class Opti_Behavior_Shop_Events {
 	 * @return void
 	 */
 	public static function create_table( $charset_collate = '' ) {
-		global $wpdb;
-
 		if ( '' === $charset_collate ) {
-			$charset_collate = $wpdb->get_charset_collate();
+			// Deferred creation (OPT-3722) runs at the first write: describe the
+			// connection the tables really live on (OPT-3748).
+			$charset_collate = Opti_Behavior_DB::charset_collate();
 		}
 		if ( ! function_exists( 'dbDelta' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -205,7 +205,7 @@ class Opti_Behavior_Shop_Events {
 
 		$engine = class_exists( 'Opti_Behavior_Heatmap_Database' ) ? Opti_Behavior_Heatmap_Database::engine_clause() : 'ENGINE=InnoDB';
 
-		dbDelta(
+		Opti_Behavior_DB::create_table(
 			'CREATE TABLE ' . self::table() . " (
 			id         bigint(20)    UNSIGNED NOT NULL AUTO_INCREMENT,
 			day        date                   NOT NULL,
@@ -238,7 +238,64 @@ class Opti_Behavior_Shop_Events {
 		if ( ( wp_doing_ajax() || wp_doing_cron() ) && 'cli' !== PHP_SAPI ) {
 			return;
 		}
+		// Fresh install without WooCommerce: the counters have no writer yet, so
+		// the table waits for the first shop event (OPT-3722).
+		if ( self::table_deferred() ) {
+			return;
+		}
 		self::create_table();
+	}
+
+	/**
+	 * Whether this install still defers the shop counters table (OPT-3722):
+	 * fresh-install marker, no WooCommerce, and the table is not there yet.
+	 *
+	 * @since 1.11.2
+	 * @return bool
+	 */
+	public static function table_deferred() {
+		if ( self::table_ready() || self::woocommerce_active() ) {
+			return false;
+		}
+		if ( ! class_exists( 'Opti_Behavior_Heatmap_Database' ) || ! Opti_Behavior_Heatmap_Database::feature_tables_deferred() ) {
+			return false;
+		}
+
+		return ! Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE );
+	}
+
+	/**
+	 * Create the deferred table just before the first write.
+	 *
+	 * @since 1.11.2
+	 * @return bool False only when the table is still unusable.
+	 */
+	public static function ensure_table() {
+		$known = class_exists( 'Opti_Behavior_Heatmap_Database' );
+
+		// The schema option alone is not proof: it survives a table that went
+		// away (partial restore, a move to a separate database that did not
+		// carry this table). The existence answer is cached per request, so the
+		// cost is one SHOW TABLES (OPT-3722).
+		if ( self::table_ready() ) {
+			if ( ! $known || Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE ) ) {
+				return true;
+			}
+
+			// Option says installed, table is gone: build it back instead of
+			// writing into nothing.
+			self::create_table();
+
+			return Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE, true );
+		}
+		if ( ! $known || ! Opti_Behavior_Heatmap_Database::feature_tables_deferred() ) {
+			// Not a deferred install: the old behaviour (no table = no write).
+			return false;
+		}
+
+		self::create_table();
+
+		return self::table_ready() && Opti_Behavior_Heatmap_Database::feature_table_exists( self::TABLE, true );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -718,7 +775,7 @@ class Opti_Behavior_Shop_Events {
 	 * @return void
 	 */
 	public static function on_order_paid( $order_id ) {
-		if ( ! function_exists( 'wc_get_order' ) || ! self::table_ready() ) {
+		if ( ! function_exists( 'wc_get_order' ) || ! self::ensure_table() ) {
 			return;
 		}
 		$lock = 'ob_shop_order_' . absint( $order_id );
@@ -952,7 +1009,7 @@ class Opti_Behavior_Shop_Events {
 	public static function record( $type, $product_id = 0, $qty = 0, $amount = 0.0, $code = '', $context = array() ) {
 		global $wpdb;
 
-		if ( ! in_array( $type, self::TYPES, true ) || ! self::table_ready() ) {
+		if ( ! in_array( $type, self::TYPES, true ) || ! self::ensure_table() ) {
 			return false;
 		}
 
@@ -962,7 +1019,7 @@ class Opti_Behavior_Shop_Events {
 		$table  = self::table();
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Counter upsert on the plugin's own table.
-		$done = $wpdb->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; values go through prepare().
+		$done = Opti_Behavior_DB::db_for( $table )->query( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; values go through prepare().
 			$wpdb->prepare(
 				"INSERT INTO {$table} (day, product_id, event_type, code, count, qty, amount) VALUES (%s, %d, %s, %s, 1, %d, %f)
 				ON DUPLICATE KEY UPDATE count = count + 1, qty = qty + VALUES(qty), amount = amount + VALUES(amount)",
@@ -1051,7 +1108,7 @@ class Opti_Behavior_Shop_Events {
 			$cutoff = gmdate( 'Y-m-d', ( function_exists( 'current_time' ) ? current_time( 'timestamp' ) : time() ) - ( $raw_days * DAY_IN_SECONDS ) ); // phpcs:ignore WordPress.DateTime.CurrentTimeTimestamp.Requested -- Site-local day, same as the stored `day`.
 			$table  = self::table();
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Retention on the plugin's own table.
-			$deleted = (int) $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE day < %s", $cutoff ) );
+			$deleted = (int) Opti_Behavior_DB::db_for( $table )->query( $wpdb->prepare( "DELETE FROM {$table} WHERE day < %s", $cutoff ) );
 		}
 
 		/**

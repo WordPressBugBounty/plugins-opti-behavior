@@ -3,7 +3,7 @@
  * Plugin Name: Opti-Behavior – Self-Hosted Heatmaps, Funnels, A/B Testing & Smart Insights
  * Plugin URI:  https://optiuser.com/
  * Description: Self-hosted heatmaps, funnels, A/B WooCommerce testing, behavior analytics & Smart Insights for WordPress. Own your data and optimize what users do.
- * Version:     1.11.0
+ * Version:     1.11.1
  * Author:      OptiUser
  * Author URI:  https://optiuser.com/
  * License:     GPLv2 or later
@@ -81,7 +81,7 @@ if ( defined( 'OPTI_BEHAVIOR_HEATMAP' ) ) {
 }
 
 // Define plugin constants.
-define( 'OPTI_BEHAVIOR_HEATMAP_VERSION', '1.11.0' );
+define( 'OPTI_BEHAVIOR_HEATMAP_VERSION', '1.11.1' );
 define( 'OPTI_BEHAVIOR_HEATMAP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'OPTI_BEHAVIOR_HEATMAP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR', OPTI_BEHAVIOR_HEATMAP_PLUGIN_DIR . 'includes/' );
@@ -254,11 +254,53 @@ require_once __DIR__ . '/includes/class-opti-behavior-review-banner.php';
 require_once __DIR__ . '/includes/class-opti-behavior-pro-shim.php';
 add_action( 'init', array( 'Opti_Behavior_Pro_Ajax_Shim', 'maybe_register' ), 999 );
 
+// WooCommerce "High-Performance Order Storage" (HPOS): the plugin never reads
+// an order through the posts table — only `wc_get_order()` / `wc_get_orders()`
+// and the order object's own meta API — so it is compatible with both storages.
+// Without this declaration WooCommerce lists the plugin as incompatible in
+// Settings > Advanced > Features and can refuse to turn HPOS on (OPT-3251).
+add_action(
+	'before_woocommerce_init',
+	function () {
+		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+		}
+	}
+);
+
 // Load Filter Profiles: FREE-owned site-wide storage + CRUD AJAX for saved
 // advanced-filter sets, shared across every FREE + PRO filter surface. The class
 // name falls outside the autoloader's prefix map, so require it explicitly.
 require_once __DIR__ . '/includes/class-opti-behavior-filter-profiles.php';
 add_action( 'init', array( 'Opti_Behavior_Filter_Profiles', 'init' ) );
+
+// Where the data files live (OPT-3196): the folder can be moved outside the
+// WordPress tree, and a move runs in the background. Both are loaded everywhere
+// (the front-end ingest writes files too, and the cron batch runs outside admin).
+require_once __DIR__ . '/includes/class-opti-behavior-storage-location.php';
+require_once __DIR__ . '/includes/class-opti-behavior-storage-migration.php';
+Opti_Behavior_Storage_Migration::init();
+
+// Writes made while a separate database (OPT-3199) is unreachable are kept in a
+// file journal and replayed when it answers again. Loaded everywhere: the
+// front-end ingest is what writes most of them.
+require_once __DIR__ . '/includes/class-opti-behavior-db-buffer.php';
+Opti_Behavior_DB_Buffer::init();
+
+// Moving the tables between the WordPress database and a separate one, in the
+// background (OPT-3199). The batch runs on cron, outside the admin.
+require_once __DIR__ . '/includes/class-opti-behavior-db-table-migration.php';
+Opti_Behavior_DB_Table_Migration::init();
+
+// `wp opti-behavior storage migrate|status` — the way to move a big folder.
+// `wp opti-behavior db migrate|status|buffer` — the way to move big tables.
+if ( defined( 'WP_CLI' ) && WP_CLI ) {
+	require_once __DIR__ . '/includes/class-opti-behavior-storage-cli.php';
+	Opti_Behavior_Storage_CLI::init();
+
+	require_once __DIR__ . '/includes/class-opti-behavior-db-cli.php';
+	Opti_Behavior_DB_CLI::init();
+}
 
 // Storage health: data-folder probe on activation + failure reports from every
 // storage write path (front-end ingest included), so it is loaded everywhere.
@@ -709,6 +751,22 @@ add_action(
 		// Initialize broadcast banner manager (API-driven in-plugin messages)
 		require_once OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR . 'class-opti-behavior-broadcast.php';
 		Opti_Behavior_Broadcast::init();
+
+		// What the API says about the free Pro plan (OPT-3269): display only,
+		// our admin screens only, once every 12 h, nothing sent. Required by
+		// hand: the autoloader only answers for a known list of prefixes, and
+		// `Opti_Behavior_Pro_*` is not one of them (it is the Pro plugin's).
+		// OPT-3314: a half-copied plugin folder (Opti-Behavior.php updated, the
+		// class file missing or older) used to put the whole site in HTTP 500.
+		// Load it only if it is really there, and never call the class blind:
+		// the free Pro offer is a display extra, not a reason to break a site.
+		$opti_pro_free_offer_file = OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR . 'class-opti-behavior-pro-free-offer.php';
+		if ( file_exists( $opti_pro_free_offer_file ) ) {
+			require_once $opti_pro_free_offer_file;
+		}
+		if ( class_exists( 'Opti_Behavior_Pro_Free_Offer' ) ) {
+			Opti_Behavior_Pro_Free_Offer::init();
+		}
 
 		// "Get Pro free" banner of Smart Insights / Reports (OPT-3054): no
 		// network call, closable, our two screens only.

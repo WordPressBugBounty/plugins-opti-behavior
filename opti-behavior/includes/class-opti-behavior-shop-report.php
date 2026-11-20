@@ -179,7 +179,7 @@ class Opti_Behavior_Shop_Report {
 			? $wpdb->prepare( 'CASE WHEN day < %s THEN 1 ELSE 0 END', $since )
 			: '0';
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Plugin's own table, read once a week.
-		$rows = $wpdb->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; IN list = whitelisted constants.
+		$rows = Opti_Behavior_DB::db_for( $table )->get_results( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table name; IN list = whitelisted constants.
 			$wpdb->prepare(
 				"SELECT product_id, event_type, {$unverified} AS unverified, SUM(count) AS count, SUM(qty) AS qty, SUM(amount) AS amount
 				FROM {$table} WHERE day BETWEEN %s AND %s AND event_type IN ({$in})
@@ -205,7 +205,7 @@ class Opti_Behavior_Shop_Report {
 		}
 		$table = Opti_Behavior_Shop_Events::table();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin's own table, indexed column.
-		return (string) $wpdb->get_var( "SELECT MIN(day) FROM {$table}" );
+		return (string) Opti_Behavior_DB::db_for( $table )->get_var( "SELECT MIN(day) FROM {$table}" );
 	}
 
 	/**

@@ -2810,6 +2810,120 @@ body.opti-behavior_page_opti-behavior-settings #wpfooter {
 	color: #4b5563;
 }
 
+/* Icon tile: reads the family of the row before any text (OPT-3280). */
+.cleanup-history-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: 0 0 auto;
+	width: 24px;
+	height: 24px;
+	border-radius: 7px;
+	background: #f3f4f6;
+	color: #4b5563;
+}
+
+.cleanup-history-icon svg,
+.cleanup-history-icon i {
+	width: 14px;
+	height: 14px;
+}
+
+.cleanup-history-icon-started,
+.cleanup-history-icon-running,
+.cleanup-history-icon-resumed,
+.cleanup-history-icon-queued {
+	background: #e0e7ff;
+	color: #3730a3;
+}
+
+.cleanup-history-icon-retry,
+.cleanup-history-icon-partial,
+.cleanup-history-icon-notice {
+	background: #ffedd5;
+	color: #9a3412;
+}
+
+.cleanup-history-icon-failed,
+.cleanup-history-icon-error,
+.cleanup-history-icon-aborted {
+	background: #fee2e2;
+	color: #991b1b;
+}
+
+.cleanup-history-icon-done,
+.cleanup-history-icon-completed {
+	background: #dcfce7;
+	color: #166534;
+}
+
+/* Background jobs: table copy and data folder move. */
+.cleanup-history-type-db-migration {
+	background: #ede9fe;
+	color: #5b21b6;
+}
+
+.cleanup-history-type-storage-move {
+	background: #cffafe;
+	color: #155e75;
+}
+
+.cleanup-history-type-danger-zone-reset {
+	background: #fee2e2;
+	color: #991b1b;
+}
+
+.cleanup-history-type-retention {
+	background: #e0e7ff;
+	color: #3730a3;
+}
+
+.cleanup-history-type-auto {
+	background: #ffedd5;
+	color: #9a3412;
+}
+
+.cleanup-history-status-badge-started,
+.cleanup-history-status-badge-running,
+.cleanup-history-status-badge-resumed {
+	background: #e0e7ff;
+	color: #3730a3;
+}
+
+.cleanup-history-status-badge-paused,
+.cleanup-history-status-badge-cancelled {
+	background: #f3f4f6;
+	color: #4b5563;
+}
+
+.cleanup-history-status-badge-retry,
+.cleanup-history-status-badge-notice {
+	background: #ffedd5;
+	color: #9a3412;
+}
+
+.cleanup-history-status-badge-failed,
+.cleanup-history-status-badge-error {
+	background: #fee2e2;
+	color: #991b1b;
+}
+
+.cleanup-history-status-badge-done {
+	background: #dcfce7;
+	color: #166534;
+}
+
+/* A background row says a full sentence: it gets its own line, never squeezed
+   between the badges. */
+.cleanup-history-item[data-history-type="db-migration"] .cleanup-history-stats,
+.cleanup-history-item[data-history-type="storage-move"] .cleanup-history-stats {
+	flex: 1 1 100%;
+	min-width: 0;
+	color: #111827;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
 .cleanup-history-details {
 	flex-basis: 100%;
 }
@@ -4801,6 +4915,21 @@ body.opti-behavior_page_opti-behavior-settings #wpfooter {
 		overflow-wrap: anywhere;
 	}
 
+	/* 375 px: the icon keeps its 24 px tile on the date line, it never stretches. */
+	.opti-behavior-settings-page .danger-tab-panel[data-danger-tab="auto-schedule"] .cleanup-history-item {
+		grid-template-columns: 24px minmax(0, 1fr);
+	}
+
+	.opti-behavior-settings-page .danger-tab-panel[data-danger-tab="auto-schedule"] .cleanup-history-icon {
+		grid-column: 1;
+		justify-self: start;
+	}
+
+	.opti-behavior-settings-page .danger-tab-panel[data-danger-tab="auto-schedule"] .cleanup-history-item > *:not(.cleanup-history-icon) {
+		grid-column: 2;
+		justify-self: start;
+	}
+
 	.opti-behavior-settings-page .danger-tab-panel[data-danger-tab="auto-schedule"] .cleanup-history-date,
 	.opti-behavior-settings-page .danger-tab-panel[data-danger-tab="auto-schedule"] .cleanup-history-type,
 	.opti-behavior-settings-page .danger-tab-panel[data-danger-tab="auto-schedule"] .cleanup-history-repeat,
@@ -5957,4 +6086,289 @@ body.opti-behavior_page_opti-behavior-settings #wpfooter {
 	.opti-behavior-settings-page .opti-behavior-settings-form-danger .danger-zone-tab:last-child:nth-child(odd) {
 		grid-column: 1 / -1;
 	}
+}
+
+/* =========================================================
+   Storage settings — folder + database (OPT-3196 / OPT-3199)
+   ========================================================= */
+
+/* current value */
+/* A block title that wraps must not have its two lines touching. */
+#opti-behavior-storage-location .section-title,
+#opti-behavior-db-location .section-title { line-height: 1.3; align-items: flex-start; }
+#opti-behavior-storage-location .section-icon,
+#opti-behavior-db-location .section-icon { line-height: 1; margin-top: 2px; }
+
+.ob-store-current { margin: 0 0 20px; }
+.ob-store-current__label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: #4b5563; margin-bottom: 8px; }
+.ob-store-current__label i { width: 16px; height: 16px; color: #6b7280; }
+.ob-store-path { display: block; background: #1f2937; color: #e5e7eb; padding: 12px 16px; border-radius: 8px; font-size: 13px; font-family: 'SF Mono', Monaco, 'Courier New', monospace; overflow-x: auto; white-space: nowrap; }
+.ob-store-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; color: #6b7280; }
+.ob-store-sub code { font-family: 'SF Mono', Monaco, 'Courier New', monospace; font-size: 12px; background: #f3f4f6; color: #4b5563; border: 1px solid #e5e7eb; border-radius: 6px; padding: 2px 6px; }
+
+/* the two options */
+.ob-store-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 0 0 20px; }
+.ob-store-choice { position: relative; display: grid; grid-template-columns: 20px 1fr; gap: 12px; align-items: start; background: #fff; border: 1px solid #e1e5e9; border-radius: 12px; padding: 16px; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.ob-store-choice:hover { border-color: #c7c2f5; background: #fbfaff; }
+.ob-store-choice input { margin: 2px 0 0; width: 16px; height: 16px; accent-color: #6c5ce7; }
+.ob-store-choice__title { display: block; font-size: 14px; font-weight: 600; color: #111827; }
+.ob-store-choice__help { display: block; font-size: 13px; color: #4b5563; margin-top: 4px; }
+.ob-store-choice.is-selected { border-color: #6c5ce7; background: #f7f6ff; box-shadow: inset 0 0 0 1px #6c5ce7; }
+.ob-store-choice.is-disabled { opacity: .6; cursor: not-allowed; }
+.ob-store-choice:focus-within { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+.ob-store-choices--compact .ob-store-choice { padding: 12px 16px; border-radius: 10px; }
+
+/* fields of the chosen mode */
+.ob-store-reveal { border-left: 2px solid #f0efff; padding: 0 0 0 16px; margin: 0 0 20px; }
+.ob-store-field { margin-bottom: 16px; }
+.ob-store-field:last-child { margin-bottom: 0; }
+/* Direct child only: a radio card inside the block is a <label> too, and this
+   rule used to turn its grid into a block (OPT-3712 point 2). */
+.ob-store-field > label { display: block; font-size: 14px; font-weight: 600; color: #111827; margin-bottom: 6px; }
+/* OPT-3702: the text-field style must never reach a radio / checkbox. A
+   .ob-store-field block can hold radio cards (Copy speed, Files already
+   recorded), and these rules used to stretch the radios to the full width. */
+.ob-store-field input:not([type="radio"]):not([type="checkbox"]) { width: 100%; max-width: 520px; padding: 10px 12px; min-height: 40px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; color: #111827; background: #fff; }
+.ob-store-field input.is-mono:not([type="radio"]):not([type="checkbox"]) { font-family: 'SF Mono', Monaco, 'Courier New', monospace; font-size: 13px; }
+.ob-store-field input:not([type="radio"]):not([type="checkbox"]):focus { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+.ob-store-help { font-size: 13px; color: #6b7280; margin: 6px 0 0; max-width: 72ch; }
+.ob-store-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 20px; }
+.ob-store-grid .ob-store-field { margin-bottom: 0; }
+.ob-store-grid .ob-store-field input:not([type="radio"]):not([type="checkbox"]) { max-width: none; }
+.ob-store-grid .ob-store-field--wide { grid-column: 1 / -1; }
+.ob-store-grid .ob-store-field--wide input.is-prefix:not([type="radio"]):not([type="checkbox"]) { max-width: 220px; }
+
+/* action bar */
+.ob-store-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; padding-top: 20px; border-top: 1px solid #e5e7eb; }
+.ob-store-actions__hint { flex: 1 1 240px; min-width: 0; margin: 0; font-size: 13px; color: #6b7280; }
+.ob-store-actions .btn-save { padding: 10px 18px; border-radius: 8px; min-height: 40px; }
+.ob-store-actions .btn-secondary,
+.ob-store-move__actions .btn-secondary { padding: 10px 16px; min-height: 40px; }
+.ob-store-move__actions .btn-save { padding: 10px 18px; border-radius: 8px; min-height: 40px; }
+
+/* results, lock */
+.ob-store-result { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0 0; padding: 12px 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #f9fafb; color: #4b5563; font-size: 13px; }
+.ob-store-result i { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; }
+.ob-store-result p { margin: 0; color: inherit; }
+.ob-store-result b { display: block; font-size: 14px; font-weight: 600; margin-bottom: 2px; color: inherit; }
+.ob-store-result code { font-family: 'SF Mono', Monaco, 'Courier New', monospace; font-size: 12px; background: rgba(17, 24, 39, .06); border-radius: 4px; padding: 2px 6px; }
+.ob-store-result.is-ok { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.ob-store-result.is-error { background: #fef3f2; border-color: #fecdca; color: #b42318; }
+.ob-store-result.is-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.ob-store-locked { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 20px; padding: 12px 16px; background: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 10px; font-size: 13px; color: #4b5563; }
+.ob-store-locked i { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; color: #6b7280; }
+.ob-store-locked p { margin: 0; }
+.ob-store-locked b { display: block; font-size: 14px; font-weight: 600; color: #111827; margin-bottom: 2px; }
+.ob-store-locked code { font-family: 'SF Mono', Monaco, 'Courier New', monospace; font-size: 12px; padding: 2px 6px; }
+
+/* move / copy in progress */
+.ob-store-move { background: #fafbfc; border: 1px solid #e1e5e9; border-radius: 12px; padding: 20px; margin: 0 0 20px; }
+.ob-store-move__head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.ob-store-move__title { margin: 0; font-size: 15px; font-weight: 600; color: #111827; }
+.ob-store-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; font-size: 12px; font-weight: 600; }
+.ob-store-pill__dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ob-store-pill.is-paused { background: #f3f4f6; border-color: #e5e7eb; color: #4b5563; }
+.ob-store-pill.is-done { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.ob-store-pill.is-error { background: #fef3f2; border-color: #fecdca; color: #b42318; }
+.ob-store-progress { height: 8px; border-radius: 999px; background: #e5e7eb; overflow: hidden; }
+.ob-store-progress__bar { height: 8px; border-radius: 999px; background: #6c5ce7; }
+/* Tiles fill the whole width whatever their number: 3 for the folder move, 4
+   for the table copy (it adds "Time left") — never a hole on the last row (OPT-3280). */
+.ob-store-move__meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 16px 0 0; }
+.ob-store-move__meta.has-1 { grid-template-columns: minmax(0, 1fr); }
+.ob-store-move__meta.has-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ob-store-meta { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px 14px; }
+/* A table name has no space: it wraps instead of being cut (OPT-3280). */
+.ob-store-meta__value { display: block; font-size: 18px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ob-store-meta__label { display: block; font-size: 12px; color: #6b7280; margin-top: 2px; }
+/* OPT-3712 point 5: the form now holds the action bar and the speed fold, one
+   under the other — a flex row here stretched its children (the tall Pause
+   column HX photographed, ~60 x 260 px). */
+.ob-store-move__actions { display: block; margin-top: 16px; }
+.ob-store-cli { margin: 12px 0 0; font-size: 13px; color: #6b7280; }
+.ob-store-cli code { font-family: 'SF Mono', Monaco, 'Courier New', monospace; font-size: 12px; background: #f3f4f6; border: 1px solid #e5e7eb; border-radius: 6px; padding: 2px 6px; color: #4b5563; }
+.ob-store-error-text { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+
+/* Error sentence of a background round, inline in its progress line (OPT-3280):
+   red but readable, never a wall of monospace. */
+.ob-bg-error-text { color: #b42318; overflow-wrap: anywhere; }
+
+/* "The background tasks are not running" (OPT-3280): same card language as the
+   move panel, warning colours, icon column. */
+.ob-store-stalled { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 20px; padding: 12px 16px; background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #d97706; border-radius: 10px; box-shadow: none; font-size: 13px; color: #92400e; }
+.ob-store-stalled i { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; color: #b45309; }
+.ob-store-stalled__body { min-width: 0; }
+.ob-store-stalled p { margin: 0; color: inherit; }
+.ob-store-stalled p + p { margin-top: 8px; }
+.ob-store-stalled b { display: block; font-size: 14px; font-weight: 600; color: #7c2d12; margin-bottom: 2px; }
+.ob-store-stalled code { display: inline-block; font-family: 'SF Mono', Monaco, 'Courier New', monospace; font-size: 12px; background: #fff; border: 1px solid #fde68a; border-radius: 6px; padding: 3px 8px; color: #7c2d12; overflow-wrap: anywhere; }
+
+/* ===== OPT-3712 (HX: "c'est moche") =====================================
+   Point 2: a choice card is a small round radio + its text + its "?", never a
+   blue bar nor an empty field. The reset is written here with every property
+   the text-field rules could reach, whatever block the card sits in. */
+.ob-store-choice input[type="radio"],
+.ob-store-choice input[type="checkbox"] {
+	appearance: auto;
+	-webkit-appearance: auto;
+	flex: none;
+	width: 16px;
+	min-width: 16px;
+	max-width: 16px;
+	height: 16px;
+	min-height: 16px;
+	padding: 0;
+	margin: 2px 0 0;
+	border: none;
+	border-radius: 50%;
+	background: none;
+	box-shadow: none;
+}
+/* The "?" of a card sits in a third column, aligned with the title. */
+.ob-store-choice { grid-template-columns: 16px 1fr auto; column-gap: 10px; }
+.ob-store-choices--compact .ob-store-choice { align-items: center; }
+.ob-store-choice > .ob-tooltip { align-self: start; margin-top: 1px; }
+/* A "?" inside a label must not pick the option when it is clicked
+   (settings.js also stops the click; this keeps the pointer honest). */
+.ob-store-choice > .ob-tooltip,
+.ob-store-field > label > .ob-tooltip { cursor: help; }
+.ob-store-field > label { display: flex; align-items: center; gap: 6px; }
+.ob-store-field > label > .ob-tooltip { flex: none; }
+/* No tooltip bubble may leave the screen (Bras droit, 14/11): on a narrow
+   screen it can never be wider than the page. */
+#opti-behavior-storage-location .ob-tooltip-content,
+#opti-behavior-db-location .ob-tooltip-content,
+#ob-storage-stats .ob-tooltip-content {
+	width: min(320px, calc(100vw - 48px)) !important;
+	max-width: min(320px, calc(100vw - 48px)) !important;
+	min-width: 0;
+}
+
+/* Point 5: ONE action bar on a single line under the progress. */
+.ob-store-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #e5e7eb; }
+.ob-store-bar__spacer { flex: 1 1 auto; }
+.ob-store-bar .btn-save,
+.ob-store-bar .btn-secondary { flex: none; padding: 10px 18px; min-height: 40px; border-radius: 8px; }
+.btn-quiet { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 10px 14px; background: none; border: 1px solid transparent; border-radius: 8px; color: #4b5563; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn-quiet:hover { background: #f3f4f6; color: #111827; }
+.btn-quiet.is-danger { color: #b42318; }
+.btn-quiet.is-danger:hover { background: #fef3f2; border-color: #fecdca; }
+.btn-quiet:focus-visible,
+.ob-store-bar .btn-save:focus-visible { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+
+/* OPT-3795 point 3: what the database server said, under the sentence. */
+.ob-store-result__detail { display: block; margin-top: 6px; color: #6b7280; font-size: 12px; }
+.ob-store-result__detail code { background: rgba(17, 24, 39, 0.05); border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+
+/* OPT-3878: the two buttons offered when the destination still holds the old
+   tables of an earlier move. */
+.ob-store-leftover > div { flex: 1 1 auto; }
+.ob-store-leftover .ob-store-help { margin: 4px 0 0; color: inherit; }
+.ob-store-leftover .ob-store-bar { margin-top: 12px; }
+
+/* OPT-3721: the tables of "Give deleted space back to the disk". */
+.ob-store-table { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 13px; }
+.ob-store-table th,
+.ob-store-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+.ob-store-table th { color: #4b5563; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .02em; }
+.ob-store-table td code { background: rgba(17, 24, 39, 0.05); border-radius: 4px; padding: 1px 5px; }
+.ob-store-ack { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: 13px; color: #4b5563; }
+.ob-store-ack input { margin-top: 2px; }
+
+/* OPT-3724: reclaim card — figures, table list, progress, rebuild log. */
+.ob-reclaim-meta { margin: 0 0 16px; }
+.ob-reclaim-scroll { margin-top: 14px; overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
+.ob-reclaim-scroll:focus-visible { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+.ob-reclaim-table { margin-top: 0; min-width: 620px; }
+.ob-reclaim-table thead th { position: sticky; top: 0; background: #fafbfc; z-index: 1; white-space: nowrap; }
+.ob-reclaim-table th.is-num,
+.ob-reclaim-table td.is-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ob-reclaim-table td.is-gain { color: #047857; font-weight: 600; }
+.ob-reclaim-table tbody tr:last-child td { border-bottom: 0; }
+.ob-reclaim-table tbody tr.is-running { background: #f7f6ff; }
+.ob-reclaim-table td code { color: #1f2937; }
+.ob-reclaim-table th > .ob-tooltip { margin-left: 4px; cursor: help; }
+.ob-store-pill.is-ready { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.ob-store-pill.is-queued { background: #f3f4f6; border-color: #e5e7eb; color: #4b5563; }
+.ob-store-pill.is-running { background: #eef2ff; border-color: #a5b4fc; color: #3730a3; }
+.ob-store-pill.is-running .ob-store-pill__dot { animation: ob-reclaim-pulse 1.6s ease-in-out infinite; }
+@keyframes ob-reclaim-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+	.ob-store-pill.is-running .ob-store-pill__dot { animation: none; }
+}
+
+/* Folds: other tables + rebuild log, same head as the speed fold. */
+.ob-reclaim-rest,
+.ob-reclaim-journal { margin-top: 14px; }
+.ob-reclaim-rest__head,
+.ob-reclaim-journal__head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 0; font-size: 13px; font-weight: 600; color: #4b5563; cursor: pointer; }
+.ob-reclaim-rest__head:focus-visible,
+.ob-reclaim-journal__head:focus-visible { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+.ob-reclaim-rest__head i,
+.ob-reclaim-journal__head i { width: 16px; height: 16px; flex: none; color: #6b7280; transition: transform .15s ease; }
+.ob-reclaim-rest[open] .ob-reclaim-rest__head,
+.ob-reclaim-journal[open] .ob-reclaim-journal__head { color: #111827; }
+.ob-reclaim-rest[open] .ob-reclaim-rest__head i { transform: rotate(90deg); }
+.ob-reclaim-journal__count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: 999px; background: #f0efff; color: #4338ca; font-size: 12px; font-weight: 600; }
+.ob-reclaim-journal__when { white-space: nowrap; color: #4b5563; }
+.ob-reclaim-journal__note { color: #4b5563; max-width: 46ch; white-space: normal; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+	.ob-reclaim-rest__head i,
+	.ob-reclaim-journal__head i { transition: none; }
+}
+
+/* Progress of the pass + the reason a disabled button is disabled. */
+.ob-reclaim-run { margin-top: 16px; }
+.ob-reclaim-run .ob-store-help { margin: 10px 0 0; }
+.ob-reclaim-ack { margin-top: 16px; }
+.ob-reclaim-ack .ob-store-ack { margin-top: 10px; color: #7c2d12; }
+.ob-reclaim-why { flex: 1 1 240px; min-width: 0; font-size: 13px; color: #6b7280; }
+.ob-store-bar .btn-save i { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
+
+@media (max-width: 782px) {
+	.ob-reclaim-table { min-width: 520px; }
+	.ob-reclaim-journal__note { max-width: 32ch; }
+	.ob-reclaim-why { flex: 0 0 auto; }
+}
+
+/* Point 5: the speed choice leaves the action bar for a closed fold. */
+.ob-store-speed { margin-top: 12px; }
+.ob-store-speed__head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 0; font-size: 13px; font-weight: 600; color: #4b5563; cursor: pointer; }
+.ob-store-speed__head:focus-visible { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+.ob-store-speed[open] .ob-store-speed__head { color: #111827; }
+.ob-store-speed .opti-behavior-bg-mode { margin-top: 4px; }
+
+/* Point 4: a long list folded behind a clickable header. */
+.ob-fold__head { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 10px 0; cursor: pointer; list-style: none; }
+.ob-fold__head::-webkit-details-marker { display: none; }
+.ob-fold__head::before { content: ''; flex: none; width: 0; height: 0; border-left: 6px solid #6b7280; border-top: 5px solid transparent; border-bottom: 5px solid transparent; transition: transform .15s ease; }
+.ob-fold[open] > .ob-fold__head::before { transform: rotate(90deg); }
+.ob-fold__head:focus-visible { outline: 2px solid #6c5ce7; outline-offset: 2px; }
+.ob-fold__title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: #111827; }
+.ob-fold__title .section-icon i { width: 18px; height: 18px; color: #6c5ce7; }
+.ob-fold__count { font-size: 13px; font-weight: 600; color: #6b7280; }
+.ob-fold__hint { margin-left: auto; font-size: 13px; color: #6b7280; }
+
+@media (max-width: 782px) {
+	.ob-store-choices,
+	.ob-store-grid { grid-template-columns: 1fr; }
+	/* The bar becomes a column: full-width buttons, Cancel last. */
+	.ob-store-bar { flex-direction: column; align-items: stretch; }
+	.ob-store-bar .btn-save,
+	.ob-store-bar .btn-secondary,
+	.ob-store-bar .btn-quiet { width: 100%; }
+	.ob-store-bar__spacer { display: none; }
+	.ob-fold__hint { display: none; }
+	.ob-store-move__meta,
+	.ob-store-move__meta.has-2 { grid-template-columns: 1fr; }
+	.ob-store-reveal { padding-left: 12px; }
+	/* The row becomes a column here: a flex-basis of 240px would be read as a
+	   height and leave ~190px of white under the buttons. */
+	.ob-store-actions__hint { flex: 0 0 auto; }
+	.ob-store-actions { flex-direction: column; align-items: stretch; }
+	.ob-store-actions .btn-save,
+	.ob-store-actions .btn-secondary,
+	.ob-store-move__actions .btn-save,
+	.ob-store-move__actions .btn-secondary { width: 100%; justify-content: center; }
+	.ob-store-path { white-space: normal; word-break: break-all; }
 }

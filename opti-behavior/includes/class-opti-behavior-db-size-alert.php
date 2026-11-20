@@ -84,16 +84,16 @@ class Opti_Behavior_DB_Size_Alert {
 			}
 		}
 
-		global $wpdb;
+		$db = Opti_Behavior_DB::db();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Cached in a transient right below.
-		$bytes = (float) $wpdb->get_var(
-			$wpdb->prepare(
+		$bytes = (float) $db->get_var(
+			$db->prepare(
 				'SELECT COALESCE( SUM( DATA_LENGTH + INDEX_LENGTH ), 0 )
 				 FROM INFORMATION_SCHEMA.TABLES
 				 WHERE TABLE_SCHEMA = %s AND ( TABLE_NAME LIKE %s OR TABLE_NAME LIKE %s )',
-				DB_NAME,
-				$wpdb->esc_like( $wpdb->prefix . 'optibehavior_' ) . '%',
-				$wpdb->esc_like( $wpdb->prefix . 'opti_behavior_' ) . '%'
+				Opti_Behavior_DB::name(),
+				$db->esc_like( Opti_Behavior_DB::prefix() . 'optibehavior_' ) . '%',
+				$db->esc_like( Opti_Behavior_DB::prefix() . 'opti_behavior_' ) . '%'
 			)
 		);
 

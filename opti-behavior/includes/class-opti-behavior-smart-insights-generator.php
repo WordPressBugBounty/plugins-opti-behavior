@@ -1661,7 +1661,7 @@ class Opti_Behavior_Smart_Insights_Generator {
 				$paths[ $index ] = $path;
 			}
 		}
-		$table = $wpdb->prefix . 'optibehavior_pages';
+		$table = Opti_Behavior_DB::table( 'pages' );
 		if ( empty( $paths ) || ! $this->repository->table_exists_named( $table ) ) {
 			return $candidates;
 		}
@@ -1672,7 +1672,7 @@ class Opti_Behavior_Smart_Insights_Generator {
 			$values[] = '%' . $wpdb->esc_like( $path ) . '%';
 		}
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter -- One lookup per generation run on a plugin table (name from $wpdb->prefix); every value bound, one LIKE placeholder per path.
-		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT id, url FROM {$table} WHERE " . implode( ' OR ', $likes ) . ' ORDER BY id ASC LIMIT 500', $values ), ARRAY_A );
+		$rows  = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( "SELECT id, url FROM {$table} WHERE " . implode( ' OR ', $likes ) . ' ORDER BY id ASC LIMIT 500', $values ), ARRAY_A );
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$exact = array();
 		foreach ( (array) $rows as $row ) {
@@ -1976,7 +1976,7 @@ class Opti_Behavior_Smart_Insights_Generator {
 
 		$table = $this->repository->get_table_name();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table name from the repository.
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT status, suppressed_until FROM {$table} WHERE id = %d", $insight_id ), ARRAY_A );
+		$row = Opti_Behavior_DB::db_for( $table )->get_row( $wpdb->prepare( "SELECT status, suppressed_until FROM {$table} WHERE id = %d", $insight_id ), ARRAY_A );
 		if ( ! is_array( $row ) ) {
 			return '';
 		}

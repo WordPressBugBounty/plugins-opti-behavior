@@ -1181,8 +1181,8 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                 $core_ttl = class_exists( 'Opti_Behavior_Heatmap_Core' ) ? Opti_Behavior_Heatmap_Core::get_instance() : null;
                 $db_ttl   = $core_ttl ? $core_ttl->get_database() : null;
                 if ( $db_ttl && method_exists( $db_ttl, 'is_large_table' )
-                    && ( $db_ttl->is_large_table( $wpdb->prefix . 'optibehavior_events' )
-                        || $db_ttl->is_large_table( $wpdb->prefix . 'optibehavior_pageviews' ) ) ) {
+                    && ( $db_ttl->is_large_table( Opti_Behavior_DB::table( 'events' ) )
+                        || $db_ttl->is_large_table( Opti_Behavior_DB::table( 'pageviews' ) ) ) ) {
                     $ttl = max( $ttl, 960 );
                 }
                 set_transient( $cache_key, $result, $ttl );
@@ -1215,7 +1215,7 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
             // because visitor-attribute filters (browser/country/device/os/...) target it.
             $filter_sql  = $this->build_advanced_filters_sql( $filters );
             $filter_join = '' !== $filter_sql['where']
-                ? " LEFT JOIN {$wpdb->prefix}optibehavior_visitors v ON s.visitor_id = v.id"
+                ? " LEFT JOIN " . Opti_Behavior_DB::table( 'visitors' ) . " v ON s.visitor_id = v.id"
                 : '';
 
             // SCALE GUARD: on large installs a 10k-id IN() list against a multi-million-row
@@ -1229,8 +1229,8 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
             $database     = $core ? $core->get_database() : null;
             if ( $database
                 && method_exists( $database, 'is_large_table' )
-                && ( $database->is_large_table( $wpdb->prefix . 'optibehavior_events' )
-                    || $database->is_large_table( $wpdb->prefix . 'optibehavior_pageviews' ) )
+                && ( $database->is_large_table( Opti_Behavior_DB::table( 'events' ) )
+                    || $database->is_large_table( Opti_Behavior_DB::table( 'pageviews' ) ) )
             ) {
                 /**
                  * Filters the user-intent session sample size on large installs.
@@ -1245,14 +1245,29 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                 $sample_limit = (int) apply_filters( 'opti_behavior_user_intent_large_sample', 250 );
             }
 
+            // OPT-3393: the two child queries below read the pageviews / events
+            // rows of the sampled sessions. On the 3 GB copy (4.4 M pageviews,
+            // ~1 500 views per session) the scroll query alone measured 126 s and
+            // killed the PHP process at 120 s: the session_id index gives the
+            // rows but `scroll_depth` is not in it, so every row is a random read.
+            // Each query now carries the shared SQL budget, and a run stopped by
+            // it answers "no sample" (the widget shows its empty state) instead of
+            // classifying sessions on half the data. A cool-down keeps the next
+            // reloads (and the other open tabs) off the same hopeless query.
+            $budget_hint  = $this->dashboard_sql_budget_hint( 'user_intent' );
+            $cooldown_key = 'opti_behavior_user_intent_' . md5( (string) $start_date . '|' . (string) $end_date . '|' . $spam_clause . '|' . wp_json_encode( $filters ) );
+            if ( $this->dashboard_widget_in_cooldown( $cooldown_key ) ) {
+                return array();
+            }
+
             // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
             // Step 1: sample sessions in range (duration only).
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $spam_clause is an internal hard-coded SQL fragment; date values are bound via prepare().
-            $session_rows = $wpdb->get_results(
+            $session_rows = Opti_Behavior_DB::db()->get_results(
                 $wpdb->prepare(
                     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
                     "SELECT s.id, s.duration
-                    FROM {$wpdb->prefix}optibehavior_sessions s{$filter_join}
+                    FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s{$filter_join}
                     WHERE s.start_time >= %s AND s.start_time <= %s{$spam_clause}" . $filter_sql['where'] . "
                     LIMIT %d",
                     array_merge( array( $start_date, $end_date ), $filter_sql['params'], array( $sample_limit ) )
@@ -1280,12 +1295,17 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                 $id_list = implode( ',', $chunk );
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
                 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $id_list is a comma-joined list of esc_sql()'d, quoted session ids; analytics aggregate.
-                $click_rows = $wpdb->get_results(
-                    "SELECT e.session_id AS sid, COUNT(*) AS click_count
-                    FROM {$wpdb->prefix}optibehavior_events e
+                $click_rows = Opti_Behavior_DB::db()->get_results(
+                    "SELECT {$budget_hint}e.session_id AS sid, COUNT(*) AS click_count
+                    FROM " . Opti_Behavior_DB::table( 'events' ) . " e
                     WHERE e.session_id IN ({$id_list}) AND e.event IN (16, 17)
                     GROUP BY e.session_id"
                 );
+                if ( $this->dashboard_sql_budget_exceeded() ) {
+                    $this->start_dashboard_widget_cooldown( $cooldown_key, 'user_intent' );
+
+                    return array();
+                }
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                 foreach ( (array) $click_rows as $row ) {
                     $click_map[ (string) $row->sid ] = (int) $row->click_count;
@@ -1298,12 +1318,17 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                 $id_list = implode( ',', $chunk );
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
                 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $id_list is a comma-joined list of esc_sql()'d, quoted session ids; analytics aggregate.
-                $scroll_rows = $wpdb->get_results(
-                    "SELECT pv.session_id AS sid, MAX(pv.scroll_depth) AS max_scroll_depth
-                    FROM {$wpdb->prefix}optibehavior_pageviews pv
+                $scroll_rows = Opti_Behavior_DB::db()->get_results(
+                    "SELECT {$budget_hint}pv.session_id AS sid, MAX(pv.scroll_depth) AS max_scroll_depth
+                    FROM " . Opti_Behavior_DB::table( 'pageviews' ) . " pv
                     WHERE pv.session_id IN ({$id_list})
                     GROUP BY pv.session_id"
                 );
+                if ( $this->dashboard_sql_budget_exceeded() ) {
+                    $this->start_dashboard_widget_cooldown( $cooldown_key, 'user_intent' );
+
+                    return array();
+                }
                 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
                 foreach ( (array) $scroll_rows as $row ) {
                     $scroll_map[ (string) $row->sid ] = (int) $row->max_scroll_depth;

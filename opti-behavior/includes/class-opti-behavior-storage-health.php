@@ -79,8 +79,7 @@ class Opti_Behavior_Storage_Health {
 	 * @return string
 	 */
 	public static function base_dir() {
-		$upload_dir = wp_upload_dir( null, false );
-		return trailingslashit( $upload_dir['basedir'] ) . 'opti-behavior-data/';
+		return Opti_Behavior_Storage_Location::base_dir();
 	}
 
 	/**

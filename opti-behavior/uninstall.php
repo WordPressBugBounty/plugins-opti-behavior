@@ -35,6 +35,59 @@ foreach ( array_keys( get_plugins() ) as $plugin ) {
 
 global $wpdb;
 
+/*
+ * Where the plugin tables live, resolved BEFORE the options are wiped.
+ *
+ * They can sit in a SEPARATE database (Settings → Storage, or the
+ * OPTI_BEHAVIOR_DB_* constants). Once the location option is deleted the
+ * router answers "the WordPress database" and the real tables would survive
+ * the uninstall. A migration also leaves the old copies in the WordPress
+ * database until they are deleted by hand, so both places are dropped.
+ */
+$opti_behavior_db_file = plugin_dir_path( __FILE__ ) . 'includes/class-opti-behavior-db.php';
+if ( ! class_exists( 'Opti_Behavior_DB' ) && is_readable( $opti_behavior_db_file ) ) {
+	foreach ( array( 'class-opti-behavior-db-connection.php', 'class-opti-behavior-db-dead-end.php' ) as $opti_behavior_db_dep ) {
+		$opti_behavior_db_dep_file = plugin_dir_path( __FILE__ ) . 'includes/' . $opti_behavior_db_dep;
+		if ( is_readable( $opti_behavior_db_dep_file ) ) {
+			require_once $opti_behavior_db_dep_file;
+		}
+	}
+	require_once $opti_behavior_db_file;
+}
+
+$opti_behavior_drop_targets = array(
+	array(
+		'db'     => $wpdb,
+		'prefix' => $wpdb->prefix,
+	),
+);
+if ( class_exists( 'Opti_Behavior_DB' ) && Opti_Behavior_DB::is_separate() ) {
+	// `db()` hands back the dead-end object when that database is unreachable:
+	// the DROPs then do nothing instead of killing the uninstall.
+	array_unshift(
+		$opti_behavior_drop_targets,
+		array(
+			'db'     => Opti_Behavior_DB::db(),
+			'prefix' => Opti_Behavior_DB::prefix(),
+		)
+	);
+}
+
+/*
+ * Drops one plugin table wherever it lives. A closure, not a function: WordPress
+ * includes this file inside `uninstall_plugin()`, so its variables are local and
+ * a function could not read the target list.
+ */
+$opti_behavior_drop_table = function ( $base ) use ( $opti_behavior_drop_targets ) {
+	foreach ( $opti_behavior_drop_targets as $opti_behavior_target ) {
+		if ( ! is_object( $opti_behavior_target['db'] ) ) {
+			continue;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Uninstall drops its own tables; the name is built from the site prefix.
+		$opti_behavior_target['db']->query( 'DROP TABLE IF EXISTS `' . $opti_behavior_target['prefix'] . $base . '`' );
+	}
+};
+
 // Snapshot the debug-log location BEFORE the options are wiped: the log
 // folder is removed further down, after the data directory.
 $opti_behavior_debug_settings = get_option( 'opti_behavior_heatmap_debug_settings', array() );
@@ -45,12 +98,22 @@ delete_option( 'opti_behavior_heatmap_option' );
 delete_option( 'opti_behavior_delete_on_uninstall' );
 delete_option( 'opti_behavior_db_size_cap_state' );
 delete_option( 'opti_behavior_db_schema_migration_state' );
+delete_option( 'opti_behavior_db_space_reclaim_state' );
+delete_option( 'opti_behavior_db_space_reclaim_lock' );
+// Separate database (OPT-3199): write journal counters + table migration state.
+delete_option( 'opti_behavior_db_buffer_state' );
+delete_option( 'opti_behavior_db_buffer_pending' );
+delete_option( 'opti_behavior_db_table_migration' );
+delete_option( 'opti_behavior_db_last_error' );
+delete_option( 'opti_behavior_db_key_fallback' );
 delete_option( 'opti_behavior_page_type_prune_migrated' );
 delete_option( 'opti_behavior_page_type_prune_state' );
 delete_option( 'opti_behavior_spam_few_scrolls_repair' );
 delete_option( 'opti_behavior_spam_referrer_repair' );
 delete_option( 'opti_behavior_spam_referrer_list_repair' );
 delete_option( 'opti_behavior_url_privacy_repair' );
+// Resume point of an unfinished retention purge (OPT-3374).
+delete_option( 'opti_behavior_retention_resume' );
 // Site change log (Pages tab "what changed in WordPress").
 delete_option( 'opti_behavior_site_changes' );
 delete_option( 'opti_behavior_site_changes_snapshot' );
@@ -247,11 +310,13 @@ delete_option( 'opti_behavior_pageview_exit_flags_backfilled' );
 delete_option( 'opti_behavior_sc_max_rows_50k_migrated' );
 delete_option( 'opti_behavior_session_duration_cap_migrated' );
 delete_option( 'opti_behavior_session_duration_cap_migrated_v2' );
+delete_option( 'opti_behavior_session_duration_cap_v2_daily_cursor' );
 delete_option( 'opti_behavior_short_session_default_migrated' );
 delete_option( 'opti_behavior_spam_duration_default_migrated' );
 delete_option( 'opti_behavior_spam_reclassify_v1_done' );
 delete_option( 'opti_behavior_spam_scroll_default_migrated' );
 delete_option( 'opti_behavior_url2_canonical_v2_migrated' );
+delete_option( 'opti_behavior_widened_indexes_ver' );
 
 // Settings, cursors and cleanup run state that were left behind (OPT-2273,
 // guarded by tests/uninstall-options-inventory-opt2273-test.php).
@@ -318,6 +383,7 @@ wp_clear_scheduled_hook( 'opti_behavior_ab_auto_winner_check' );
 wp_clear_scheduled_hook( 'opti_behavior_ab_cleanup' );
 wp_clear_scheduled_hook( 'opti_behavior_db_size_cap_run' );
 wp_clear_scheduled_hook( 'opti_behavior_db_schema_migration_run' );
+wp_clear_scheduled_hook( 'opti_behavior_db_space_reclaim_run' );
 wp_clear_scheduled_hook( 'opti_behavior_daily_heartbeat' );
 wp_clear_scheduled_hook( 'opti_behavior_shop_weekly_report' );
 // --- One-off events ---
@@ -350,42 +416,48 @@ wp_clear_scheduled_hook( 'opti_behavior_spam_referrer_repair' );
 wp_clear_scheduled_hook( 'opti_behavior_spam_referrer_list_repair' );
 wp_clear_scheduled_hook( 'opti_behavior_heatmap_migration_batch' );
 wp_clear_scheduled_hook( 'opti_behavior_recording_orphan_sweep' );
+// OPT-3827: storage lot background jobs (data-folder migration, write buffer
+// replay, table migration, retention continuation) — never cleared before.
+wp_clear_scheduled_hook( 'opti_behavior_storage_migration_run' );
+wp_clear_scheduled_hook( 'opti_behavior_db_buffer_replay' );
+wp_clear_scheduled_hook( 'opti_behavior_db_table_migration_run' );
+wp_clear_scheduled_hook( 'opti_behavior_retention_continue' );
 
 // Drop all database tables.
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_events" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_pages" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_sessions" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_visitors" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_pageviews" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_recordings" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_session_pages" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_referrers" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_outbound_clicks" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_bot_visits" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_report_schedules" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_report_logs" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_heatmap_pages" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_daily_stats" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_daily_dimension_stats" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_errors" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_error_types" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_friction" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_performance" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_broken_links" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_journey_groups" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}opti_behavior_funnels" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}opti_behavior_funnel_tracking" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_form_interactions" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_form_submissions" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_heatmap_daily" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_insights" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+$opti_behavior_drop_table( 'optibehavior_events' );
+$opti_behavior_drop_table( 'optibehavior_pages' );
+$opti_behavior_drop_table( 'optibehavior_sessions' );
+$opti_behavior_drop_table( 'optibehavior_visitors' );
+$opti_behavior_drop_table( 'optibehavior_pageviews' );
+$opti_behavior_drop_table( 'optibehavior_recordings' );
+$opti_behavior_drop_table( 'optibehavior_session_pages' );
+$opti_behavior_drop_table( 'optibehavior_referrers' );
+$opti_behavior_drop_table( 'optibehavior_outbound_clicks' );
+$opti_behavior_drop_table( 'optibehavior_bot_visits' );
+$opti_behavior_drop_table( 'optibehavior_report_schedules' );
+$opti_behavior_drop_table( 'optibehavior_report_logs' );
+$opti_behavior_drop_table( 'optibehavior_heatmap_pages' );
+$opti_behavior_drop_table( 'optibehavior_daily_stats' );
+$opti_behavior_drop_table( 'optibehavior_daily_dimension_stats' );
+$opti_behavior_drop_table( 'optibehavior_errors' );
+$opti_behavior_drop_table( 'optibehavior_error_types' );
+$opti_behavior_drop_table( 'optibehavior_friction' );
+$opti_behavior_drop_table( 'optibehavior_performance' );
+$opti_behavior_drop_table( 'optibehavior_broken_links' );
+$opti_behavior_drop_table( 'optibehavior_journey_groups' );
+$opti_behavior_drop_table( 'opti_behavior_funnels' );
+$opti_behavior_drop_table( 'opti_behavior_funnel_tracking' );
+$opti_behavior_drop_table( 'optibehavior_form_interactions' );
+$opti_behavior_drop_table( 'optibehavior_form_submissions' );
+$opti_behavior_drop_table( 'optibehavior_heatmap_daily' );
+$opti_behavior_drop_table( 'optibehavior_insights' );
 // AI bot daily counters (OPT-2859).
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ai_bot_daily" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+$opti_behavior_drop_table( 'optibehavior_ai_bot_daily' );
 delete_option( 'opti_behavior_ai_bot_daily_db_version' );
 delete_option( 'opti_behavior_ai_bot_daily_backfill' );
 // Shop events (WooCommerce daily counters) + the Pro rows linked to a session.
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_shop_daily" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_shop_session_events" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+$opti_behavior_drop_table( 'optibehavior_shop_daily' );
+$opti_behavior_drop_table( 'optibehavior_shop_session_events' );
 delete_option( 'opti_behavior_shop_db_version' );
 delete_option( 'opti_behavior_shop_add_origins' );
 delete_option( 'opti_behavior_shop_tracking' );
@@ -397,22 +469,73 @@ delete_option( 'opti_behavior_report_credit' );
 delete_option( 'opti_behavior_signature' );
 
 // Drop A/B testing tables.
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_daily_stats" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_conversions" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_impressions" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_goals" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_variants" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_tests" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_decision_log" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_targeting_rules" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}optibehavior_ab_schedule" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+$opti_behavior_drop_table( 'optibehavior_ab_daily_stats' );
+$opti_behavior_drop_table( 'optibehavior_ab_conversions' );
+$opti_behavior_drop_table( 'optibehavior_ab_impressions' );
+$opti_behavior_drop_table( 'optibehavior_ab_goals' );
+$opti_behavior_drop_table( 'optibehavior_ab_variants' );
+$opti_behavior_drop_table( 'optibehavior_ab_tests' );
+$opti_behavior_drop_table( 'optibehavior_ab_decision_log' );
+$opti_behavior_drop_table( 'optibehavior_ab_targeting_rules' );
+$opti_behavior_drop_table( 'optibehavior_ab_schedule' );
 
-// Delete file storage directory (heatmaps, session recordings, events, etc.)
+// Delete file storage directory (heatmaps, session recordings, events, etc.).
+// The folder can have been moved outside WordPress (Settings → Storage, or the
+// OPTI_BEHAVIOR_DATA_DIR constant); the previous folder is wiped too when the
+// site was still reading from it. The class is not loaded during uninstall, so
+// the location is read straight from its option.
 $opti_behavior_upload_dir = wp_upload_dir();
-$opti_behavior_data_dir   = trailingslashit( $opti_behavior_upload_dir['basedir'] ) . 'opti-behavior-data/';
-if ( file_exists( $opti_behavior_data_dir ) ) {
-	opti_behavior_uninstall_delete_directory( $opti_behavior_data_dir );
+$opti_behavior_data_dirs  = array();
+
+if ( ! empty( $opti_behavior_upload_dir['basedir'] ) ) {
+	$opti_behavior_data_dirs[] = trailingslashit( $opti_behavior_upload_dir['basedir'] ) . 'opti-behavior-data/';
 }
+
+$opti_behavior_location = get_option( 'opti_behavior_storage_location', array() );
+if ( ! is_array( $opti_behavior_location ) ) {
+	$opti_behavior_location = array();
+}
+
+$opti_behavior_custom_dirs = array();
+if ( defined( 'OPTI_BEHAVIOR_DATA_DIR' ) && '' !== trim( (string) OPTI_BEHAVIOR_DATA_DIR ) ) {
+	$opti_behavior_custom_dirs[] = (string) OPTI_BEHAVIOR_DATA_DIR;
+}
+if ( ! empty( $opti_behavior_location['path'] ) ) {
+	$opti_behavior_custom_dirs[] = (string) $opti_behavior_location['path'];
+}
+foreach ( $opti_behavior_custom_dirs as $opti_behavior_custom_dir ) {
+	$opti_behavior_custom_dir = trailingslashit( str_replace( '\\', '/', $opti_behavior_custom_dir ) );
+	// A custom folder is shared by a network: only this site's sub-folder goes.
+	$opti_behavior_data_dirs[] = is_multisite()
+		? $opti_behavior_custom_dir . 'site-' . get_current_blog_id() . '/'
+		: $opti_behavior_custom_dir;
+}
+
+if ( ! empty( $opti_behavior_location['legacy_path'] ) ) {
+	$opti_behavior_data_dirs[] = trailingslashit( str_replace( '\\', '/', (string) $opti_behavior_location['legacy_path'] ) );
+}
+
+foreach ( array_unique( $opti_behavior_data_dirs ) as $opti_behavior_data_dir ) {
+	if ( file_exists( $opti_behavior_data_dir ) ) {
+		opti_behavior_uninstall_delete_directory( $opti_behavior_data_dir );
+	}
+}
+
+delete_option( 'opti_behavior_storage_location' );
+delete_option( 'opti_behavior_storage_migration' );
+
+// OPT-3827: storage lot options left behind until now (data-folder choice,
+// background-job mode / speed / activity flag, slow-page sync list, Shop
+// add-to-cart guard timestamp, table-creation marker).
+delete_option( 'opti_behavior_db_location' );
+delete_option( 'opti_behavior_db_activated' );
+delete_option( 'opti_behavior_background_mode' );
+delete_option( 'opti_behavior_background_speed' );
+delete_option( 'opti_behavior_bg_jobs_active' );
+delete_option( 'opti_behavior_heatmap_sync_slow_pages' );
+delete_option( 'opti_behavior_shop_add_guard_since' );
+// OPT-3822: CDN / reverse-proxy probe (hashed samples of announced clients).
+delete_option( 'opti_behavior_proxy_probe' );
 
 // Delete the debug log folder (default uploads/opti-behavior-logs/; honours
 // custom_log_path + log_folder). Only OUR files are removed and the folder is

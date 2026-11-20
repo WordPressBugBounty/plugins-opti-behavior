@@ -79,6 +79,70 @@ if ( ! function_exists( 'opti_behavior_sensitive_query_params' ) ) {
 	}
 }
 
+if ( ! function_exists( 'opti_behavior_default_click_id_params' ) ) {
+	/**
+	 * Advertising click ids (OPT-3561): `fbclid`, `gclid`…
+	 *
+	 * They are not removed — the Traffic screens read the NAME to tell
+	 * "Facebook Ads" from "Google Ads" — but their VALUE identifies one click
+	 * of one person, so it is replaced by a fixed `1` before anything is
+	 * stored or sent ({@see opti_behavior_redact_click_id_value()}).
+	 *
+	 * @return string[] Lowercase parameter names.
+	 */
+	function opti_behavior_default_click_id_params() {
+		return array(
+			'fbclid', 'gclid', 'msclkid', 'ttclid', 'twclid', 'yclid',
+			'gbraid', 'wbraid', 'dclid', 'li_fat_id', 'igshid',
+		);
+	}
+}
+
+if ( ! function_exists( 'opti_behavior_click_id_params' ) ) {
+	/**
+	 * Names whose value is replaced by `1` in every tracked URL (OPT-3561).
+	 *
+	 * Filter `opti_behavior_click_id_params` adds or removes names.
+	 *
+	 * @return string[] Unique lowercase names.
+	 */
+	function opti_behavior_click_id_params() {
+		$params = opti_behavior_default_click_id_params();
+		if ( function_exists( 'apply_filters' ) ) {
+			/**
+			 * Filters the click id names whose value is redacted in tracked URLs.
+			 *
+			 * @param string[] $params Lowercase parameter names (exact match, case-insensitive).
+			 */
+			$params = apply_filters( 'opti_behavior_click_id_params', $params );
+		}
+
+		$clean = array();
+		foreach ( (array) $params as $name ) {
+			if ( ! is_scalar( $name ) ) {
+				continue;
+			}
+			$name = strtolower( trim( (string) $name ) );
+			if ( '' !== $name ) {
+				$clean[ $name ] = true;
+			}
+		}
+
+		return array_keys( $clean );
+	}
+}
+
+if ( ! function_exists( 'opti_behavior_click_id_redacted_value' ) ) {
+	/**
+	 * The value every click id is stored with (OPT-3561).
+	 *
+	 * @return string
+	 */
+	function opti_behavior_click_id_redacted_value() {
+		return '1';
+	}
+}
+
 if ( ! function_exists( 'opti_behavior_value_looks_like_email' ) ) {
 	/**
 	 * Whether a (possibly URL-encoded) value contains an e-mail address.
@@ -161,7 +225,8 @@ if ( ! function_exists( 'opti_behavior_strip_sensitive_pairs' ) ) {
 	 * @return string Remaining query string ('' when nothing is left).
 	 */
 	function opti_behavior_strip_sensitive_pairs( $query, $sensitive ) {
-		$kept = array();
+		$kept      = array();
+		$click_ids = array_flip( opti_behavior_click_id_params() );
 		foreach ( explode( '&', (string) $query ) as $pair ) {
 			if ( '' === $pair ) {
 				continue;
@@ -177,6 +242,15 @@ if ( ! function_exists( 'opti_behavior_strip_sensitive_pairs' ) ) {
 			if ( isset( $sensitive[ $base ] ) || opti_behavior_param_name_is_secret( $name ) || opti_behavior_value_looks_like_email( $value ) ) {
 				continue;
 			}
+
+			// OPT-3561: a click id keeps its name (the Traffic screens read it to
+			// name the ad network) and loses its value. Idempotent: a pair already
+			// redacted comes back unchanged.
+			if ( isset( $click_ids[ $base ] ) ) {
+				$kept[] = $name . '=' . opti_behavior_click_id_redacted_value();
+				continue;
+			}
+
 			$kept[] = $pair;
 		}
 
@@ -487,11 +561,11 @@ if ( ! function_exists( 'opti_behavior_page_identity_members' ) ) {
 		if ( empty( $page_ids ) || ! isset( $wpdb ) ) {
 			return $out;
 		}
-		$table = $wpdb->prefix . 'optibehavior_pages';
+		$table = Opti_Behavior_DB::table( 'pages' );
 
 		foreach ( array_chunk( $page_ids, 25 ) as $chunk ) {
 			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table name from $wpdb->prefix; ids / patterns bound through prepare(); callers cache the result.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare(
 					"SELECT id, url FROM {$table} WHERE id IN (" . implode( ',', array_fill( 0, count( $chunk ), '%d' ) ) . ')',
 					$chunk
@@ -537,7 +611,7 @@ if ( ! function_exists( 'opti_behavior_page_identity_members' ) ) {
 				continue;
 			}
 
-			$candidates = $wpdb->get_results(
+			$candidates = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare( "SELECT id, url FROM {$table} WHERE " . implode( ' OR ', $likes ) . ' LIMIT 5000', array_values( $args ) ),
 				ARRAY_A
 			);
@@ -565,12 +639,15 @@ if ( ! function_exists( 'opti_behavior_url_privacy_js_config' ) ) {
 	 * Settings the browser trackers need to apply the same rule before
 	 * sending (wp_localize_script key `urlPrivacy`).
 	 *
-	 * @return array{params:string[],order_endpoints:string[]}
+	 * @return array{params:string[],order_endpoints:string[],click_ids:string[],click_id_value:string}
 	 */
 	function opti_behavior_url_privacy_js_config() {
 		return array(
 			'params'          => opti_behavior_sensitive_query_params(),
 			'order_endpoints' => opti_behavior_order_endpoint_slugs(),
+			// OPT-3561: names kept, values replaced by click_id_value.
+			'click_ids'       => opti_behavior_click_id_params(),
+			'click_id_value'  => opti_behavior_click_id_redacted_value(),
 		);
 	}
 }

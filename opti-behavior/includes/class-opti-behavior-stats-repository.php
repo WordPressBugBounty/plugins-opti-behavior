@@ -31,6 +31,45 @@ class Opti_Behavior_Stats_Repository {
 	}
 
 	/**
+	 * Optimizer hint for a dated scan of `pageviews`, to paste after SELECT.
+	 *
+	 * OPT-3544: on a 3.6 GB `pageviews` table the dated `COUNT(*)` of this
+	 * repository took 40 s because the optimizer preferred a skip scan on the
+	 * wide `idx_pv_page_time_sess` index over the range index on `view_time`.
+	 * Naming the time index brings it back to a range scan, and the budget turns
+	 * a query that still runs long into a handled answer instead of a hanging
+	 * screen. MySQL 5.7.8+ reads both hints; MariaDB and MySQL 5.6 see a plain
+	 * comment, and an index name missing on an old install degrades to a warning,
+	 * so the hint is always safe.
+	 *
+	 * @since 1.11.1
+	 * @param string $alias Alias of the pageviews table, or its name when the query uses none.
+	 * @return string Hint with a trailing space.
+	 */
+	private static function pageviews_scan_hint( $alias ) {
+		// CLI and cron run unhinted: a background pass (summaries, reports,
+		// clean-up) must be allowed to finish on the live rows - only a screen
+		// someone is waiting in front of needs a budget (QA OPT-3595, D1).
+		$unbudgeted = ( defined( 'WP_CLI' ) && WP_CLI )
+			|| ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() );
+		$ms         = $unbudgeted ? 0 : 12000;
+		/**
+		 * Budget (ms) of one dated stats scan. 0 = no budget.
+		 *
+		 * @since 1.11.1
+		 * @param int $ms Milliseconds.
+		 */
+		$ms    = max( 0, (int) apply_filters( 'opti_behavior_stats_sql_budget_ms', $ms ) );
+		$hints = array();
+		if ( $ms > 0 ) {
+			$hints[] = 'MAX_EXECUTION_TIME(' . $ms . ')';
+		}
+		$hints[] = 'INDEX(' . trim( (string) $alias ) . ' idx_pv_time_session)';
+
+		return '/*+ ' . implode( ' ', $hints ) . ' */ ';
+	}
+
+	/**
 	 * Build a stable object-cache key for a stats context.
 	 *
 	 * @param string $metric  Metric identifier.
@@ -108,7 +147,7 @@ class Opti_Behavior_Stats_Repository {
 
 		$count = absint(
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics aggregate on a custom plugin table; cached above; spam SQL comes from the shared safe builder.
-			$wpdb->get_var(
+			Opti_Behavior_DB::db_for( $table )->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(*) FROM {$table} s WHERE s.start_time >= %s AND s.start_time < %s{$where}",
 					$context['sql_start'],
@@ -142,7 +181,7 @@ class Opti_Behavior_Stats_Repository {
 
 		$count = absint(
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics aggregate on a custom plugin table; cached above; spam SQL comes from the shared safe builder.
-			$wpdb->get_var(
+			Opti_Behavior_DB::db_for( $table )->get_var(
 				$wpdb->prepare(
 					"SELECT COUNT(DISTINCT NULLIF(s.visitor_id, '')) FROM {$table} s WHERE s.start_time >= %s AND s.start_time < %s{$where}",
 					$context['sql_start'],
@@ -152,6 +191,36 @@ class Opti_Behavior_Stats_Repository {
 		);
 
 		wp_cache_set( $cache_key, $count, self::CACHE_GROUP, self::CACHE_TTL );
+
+		return $count;
+	}
+
+	/**
+	 * Cache a pageview count, or keep the last good one on a budget stop.
+	 *
+	 * OPT-3544: a dated `COUNT(*)` interrupted by its budget returns NULL, which
+	 * `absint()` turns into a very convincing "0 pageviews". The stopped run is
+	 * never cached: the screen shows the last figure that really was counted (one
+	 * day of leeway), and 0 only when nothing was ever counted.
+	 *
+	 * @since 1.11.1
+	 * @param string $cache_key Context cache key.
+	 * @param int    $count     Count just read.
+	 * @param string $table     Pageviews table name.
+	 * @return int
+	 */
+	private static function remember_pageview_count( $cache_key, $count, $table ) {
+		$keep = 'ob_stats_lg_' . substr( md5( $cache_key ), 0, 24 );
+		$db   = Opti_Behavior_DB::db_for( $table );
+		if ( '' !== (string) ( isset( $db->last_error ) ? $db->last_error : '' )
+			&& false !== stripos( (string) $db->last_error, 'maximum statement execution time' ) ) {
+			$last = get_transient( $keep );
+
+			return false === $last ? 0 : absint( $last );
+		}
+
+		wp_cache_set( $cache_key, $count, self::CACHE_GROUP, self::CACHE_TTL );
+		set_transient( $keep, $count, DAY_IN_SECONDS );
 
 		return $count;
 	}
@@ -176,36 +245,34 @@ class Opti_Behavior_Stats_Repository {
 		$where          = self::session_spam_sql( $context, 's' );
 
 		if ( '' !== $where ) {
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics aggregate on custom plugin tables; cached above; table names and the scan hint are plugin constants, the spam SQL comes from the shared safe builder, every value is bound by prepare().
 			$count = absint(
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics aggregate on custom plugin tables; cached above; spam SQL comes from the shared safe builder.
-				$wpdb->get_var(
+				Opti_Behavior_DB::db_for( $table )->get_var(
 					$wpdb->prepare(
-						"SELECT COUNT(*) FROM {$table} pv INNER JOIN {$sessions_table} s ON pv.session_id = s.id WHERE pv.view_time >= %s AND pv.view_time < %s{$where}",
+						"SELECT " . self::pageviews_scan_hint( 'pv' ) . "COUNT(*) FROM {$table} pv STRAIGHT_JOIN {$sessions_table} s ON pv.session_id = s.id WHERE pv.view_time >= %s AND pv.view_time < %s{$where}",
 						$context['sql_start'],
 						$context['sql_end']
 					)
 				)
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-			wp_cache_set( $cache_key, $count, self::CACHE_GROUP, self::CACHE_TTL );
-
-			return $count;
+			return self::remember_pageview_count( $cache_key, $count, $table );
 		}
 
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery -- Analytics aggregate on a custom plugin table; cached above; the table name and the scan hint are plugin constants, every value is bound by prepare().
 		$count = absint(
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Analytics aggregate on a custom plugin table; cached above.
-			$wpdb->get_var(
+			Opti_Behavior_DB::db_for( $table )->get_var(
 				$wpdb->prepare(
-					"SELECT COUNT(*) FROM {$table} WHERE view_time >= %s AND view_time < %s",
+					"SELECT " . self::pageviews_scan_hint( $table ) . "COUNT(*) FROM {$table} WHERE view_time >= %s AND view_time < %s",
 					$context['sql_start'],
 					$context['sql_end']
 				)
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery
 
-		wp_cache_set( $cache_key, $count, self::CACHE_GROUP, self::CACHE_TTL );
-
-		return $count;
+		return self::remember_pageview_count( $cache_key, $count, $table );
 	}
 
 	/**
