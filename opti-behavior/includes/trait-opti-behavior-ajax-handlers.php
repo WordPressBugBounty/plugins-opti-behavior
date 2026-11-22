@@ -649,7 +649,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             $has_filters = ! empty( $filters );
             $filter_sql  = $has_filters ? $this->build_advanced_filters_sql( $filters ) : array( 'where' => '', 'params' => array() );
             $filter_join = ( '' !== $filter_sql['where'] )
-                ? " LEFT JOIN {$GLOBALS['wpdb']->prefix}optibehavior_visitors v ON s.visitor_id = v.id"
+                ? ' LEFT JOIN ' . Opti_Behavior_DB::table( 'visitors' ) . ' v ON s.visitor_id = v.id'
                 : '';
 
             if ($period === 'custom' && $start_q && $end_q) {

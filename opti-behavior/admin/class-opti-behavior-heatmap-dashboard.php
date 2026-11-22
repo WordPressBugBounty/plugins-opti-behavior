@@ -15389,7 +15389,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$url_ph    = empty( $page_urls ) ? '' : implode( ',', array_fill( 0, count( $page_urls ), '%s' ) );
 		$sql       = $this->top_pages_avg_time_sql( implode( ',', array_fill( 0, count( $page_ids ), '%d' ) ), (bool) $exclude_spam, $url_ph );
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin tables from $wpdb->prefix; values bound through prepare().
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, array_merge( array( (string) $start, (string) $end ), $page_ids, $page_urls ) ), ARRAY_A );
+		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, array_merge( array( (string) $start, (string) $end ), $page_ids, $page_urls ) ), ARRAY_A ); // OPT-4094: plugin tables.
 // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$sum  = 0.0;
 		$n    = 0;
@@ -15810,7 +15810,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$avg_time_current_params = array_merge( array( $start_date, $end_date ), $page_ids );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-			$avg_time_rows = $wpdb->get_results(
+			$avg_time_rows = Opti_Behavior_DB::db()->get_results( // OPT-4094: plugin tables.
 				$wpdb->prepare( $avg_time_select, $avg_time_current_params ),
 				ARRAY_A
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -15827,7 +15827,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			$avg_time_prev_params = array_merge( array( $prev_start, $prev_end ), $page_ids );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Dashboard analytics query.
-			$avg_time_prev_rows = $wpdb->get_results(
+			$avg_time_prev_rows = Opti_Behavior_DB::db()->get_results( // OPT-4094: plugin tables.
 				$wpdb->prepare( $avg_time_select, $avg_time_prev_params ),
 				ARRAY_A
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter

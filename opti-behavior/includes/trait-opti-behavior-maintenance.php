@@ -201,8 +201,8 @@ trait Opti_Behavior_Maintenance_Trait {
 		$performance_tbl   = esc_sql( Opti_Behavior_DB::table( 'performance' ) );
 		foreach ( array( $session_pages_tbl, $friction_tbl, $errors_tbl, $performance_tbl ) as $_dr_tbl ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table names from $wpdb->prefix; analytics queries.
-			$_dr_tbl_name    = str_replace( esc_sql( $wpdb->prefix ), '', $_dr_tbl );
-			$_dr_tbl_exists  = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $_dr_tbl_name ) );
+			// OPT-4094: $_dr_tbl is already the full router name; check it on the plugin database.
+			$_dr_tbl_exists  = Opti_Behavior_DB::table_exists( $_dr_tbl );
 			if ( $_dr_tbl_exists ) {
 				Opti_Behavior_DB::db()->query( $wpdb->prepare(
 					"DELETE t FROM " . $_dr_tbl . " t

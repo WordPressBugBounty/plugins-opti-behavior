@@ -97,9 +97,9 @@ class Opti_Behavior_Dashboard_Exporter {
 	 * @param array $args Optional arguments.
 	 */
 	public function __construct( $args = array() ) {
-		global $wpdb;
-
-		$this->wpdb = $wpdb;
+		// OPT-4094: every allowed table is a plugin table: query the router
+		// connection (separate database when the site moved its data).
+		$this->wpdb = Opti_Behavior_DB::db();
 		if ( isset( $args['row_limit'] ) ) {
 			$this->row_limit = max( 1, absint( $args['row_limit'] ) );
 		}
@@ -1718,7 +1718,7 @@ class Opti_Behavior_Dashboard_Exporter {
 		if ( ! in_array( $suffix, $this->allowed_table_suffixes, true ) || ! preg_match( '/^[A-Za-z0-9_]+$/', $suffix ) ) {
 			return '';
 		}
-		return $this->wpdb->prefix . $suffix;
+		return Opti_Behavior_DB::table( $suffix );
 	}
 
 	/**

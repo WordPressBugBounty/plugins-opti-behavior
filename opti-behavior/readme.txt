@@ -6,7 +6,7 @@ Tags: heatmap, click tracking, woocommerce analytics, conversion optimization, b
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.11.1
+Stable tag: 1.11.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -402,6 +402,9 @@ This plugin may connect to external services in limited circumstances:
 
 == Changelog ==
 
+= 1.11.2 - 2026-11-22 =
+* **Fix:** Per-page stats (front stats bar, editor meta box, Page X-Ray) were empty when the plugin tables live in a separate database.
+
 = 1.11.1 - 2026-11-20 =
 * **Feature:** Storage — choose where your data lives. Move Opti-Behavior's analytics tables to a separate database and its files to a folder you pick (even another disk), from Settings → Storage or with constants in `wp-config.php` (`OPTI_BEHAVIOR_DB_HOST/NAME/USER/PASSWORD/PREFIX` and `OPTI_BEHAVIOR_DATA_DIR`). Your main WordPress database stays small and fast, the analytics data is easy to back up and move on its own, and "Bring my data back" returns it in one click — data recorded between a backup and a restore is preserved.
 * **Fix (security):** Heatmap capture mode can no longer be triggered through a crafted front-end link. The capture script is enqueued only for a logged-in administrator with a valid nonce, and it no longer takes its asset URL from the page address (cross-site scripting reported by Patchstack).
@@ -479,6 +482,9 @@ Full details of this release: changelog.txt (in the plugin folder) / [https://op
 Full changelog: changelog.txt (in the plugin folder) / [https://optiuser.com/opti-behavior/changelog/](https://optiuser.com/opti-behavior/changelog/)
 
 == Upgrade Notice ==
+
+= 1.11.2 =
+Fix: per-page stats (front stats bar, editor meta box, Page X-Ray) were empty when the plugin tables live in a separate database. Update Opti-Behavior Pro to 1.11.2 too.
 
 = 1.11.1 =
 Security fix (reported by Patchstack): heatmap capture mode can no longer be triggered through a crafted front-end link. Also storage fixes: honest space reclaim figures, moves that progress without reloading the page, "Bring my data back" working even after an earlier copy left old tables behind, copying to a separate database that survives live traffic and uses fewer connections, and a smaller database footprint. Update Opti-Behavior Pro to 1.11.1 too.

@@ -556,7 +556,8 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 				. " WHERE {$where['sql']}"
 				. ' GROUP BY segment_key ORDER BY sessions DESC, segment_key ASC LIMIT %d';
 
-			$rows = $wpdb->get_results(
+			// OPT-4094: plugin tables -> router connection ($wpdb only prepares).
+			$rows = Opti_Behavior_DB::db()->get_results(
 				$wpdb->prepare( $sql, array_merge( $cta['values'], $where['values'], array( self::MAX_SEGMENTS ) ) ),
 				ARRAY_A
 			);
@@ -980,7 +981,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 
 			$values[] = count( $days );
 
-			$rows = $wpdb->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A );
+			$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare( $sql, $values ), ARRAY_A ); // OPT-4094.
 			$rows = is_array( $rows ) ? $rows : array();
 
 			$by_day = array();
@@ -1458,7 +1459,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 			global $wpdb;
 
 			$sql = 'SELECT ' . $this->get_aggregate_select( $cta ) . ' ' . $this->get_from_clause( true, $cta ) . " WHERE {$where['sql']}";
-			$row = $wpdb->get_row( $wpdb->prepare( $sql, array_merge( $cta['values'], $where['values'] ) ), ARRAY_A );
+			$row = Opti_Behavior_DB::db()->get_row( $wpdb->prepare( $sql, array_merge( $cta['values'], $where['values'] ) ), ARRAY_A ); // OPT-4094.
 
 			return $this->normalize_aggregate_row( is_array( $row ) ? $row : array() );
 		}
@@ -1500,7 +1501,7 @@ if ( ! class_exists( 'Opti_Behavior_Smart_Insights_Segment_Matrix' ) ) {
 
 			// The trend placeholders live in the SELECT list, so their values come
 			// before the CTA join and the WHERE fragment.
-			$rows = $wpdb->get_results(
+			$rows = Opti_Behavior_DB::db()->get_results( // OPT-4094.
 				$wpdb->prepare( $sql, array_merge( $trend['values'], $cta['values'], $where['values'], array( self::MAX_SEGMENTS ) ) ),
 				ARRAY_A
 			);

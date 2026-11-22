@@ -255,7 +255,7 @@ class Opti_Behavior_DB_Schema_Migration {
 		}
 
 		global $wpdb;
-		$table = $wpdb->prefix . 'optibehavior_insights';
+		$table = Opti_Behavior_DB::table( 'insights' ); // OPT-4094: separate-DB prefix.
 		$db    = Opti_Behavior_DB::db_for( $table );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		if ( ! $db->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {

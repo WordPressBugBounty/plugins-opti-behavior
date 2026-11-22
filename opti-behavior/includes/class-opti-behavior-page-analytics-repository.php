@@ -64,9 +64,13 @@ final class Opti_Behavior_Page_Analytics_Repository {
 	 * Constructor.
 	 */
 	public function __construct() {
-		global $wpdb;
-
-		$this->wpdb = $wpdb;
+		// OPT-4094: every table below is a plugin table, so every query runs
+		// on the router connection. With a separate database the global $wpdb
+		// does not see these tables (or sees stale copies): the front stats
+		// bar, the editor meta box and Page X-Ray read 0. When the separate
+		// database is down, db() hands out the dead-end object: the screens
+		// show nothing, never an error, never a fallback to WordPress.
+		$this->wpdb   = Opti_Behavior_DB::db();
 		$this->tables = array(
 			'pages'     => Opti_Behavior_DB::table( 'pages' ),
 			'pageviews' => Opti_Behavior_DB::table( 'pageviews' ),
@@ -246,6 +250,9 @@ final class Opti_Behavior_Page_Analytics_Repository {
 				(string) $traffic_scope,
 				self::CONTRACT_VERSION,
 				$this->is_spam_detection_enabled() ? $this->get_spam_duration_threshold() : -1,
+				// OPT-4094: figures counted in one database are never served
+				// after a switch to the other one.
+				Opti_Behavior_DB::is_separate() ? Opti_Behavior_DB::name() . '|' . Opti_Behavior_DB::prefix() : '',
 			)
 		);
 

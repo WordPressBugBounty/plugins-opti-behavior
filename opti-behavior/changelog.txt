@@ -2,6 +2,9 @@
 
 The canonical, always up-to-date changelog is published at https://optiuser.com/opti-behavior/changelog/
 
+= 1.11.2 - 2026-11-22 =
+* **Fix:** Per-page stats (front stats bar, editor meta box, Page X-Ray) were empty when the plugin tables live in a separate database.
+
 = 1.11.1 - 2026-11-20 =
 * **Fix (security):** Heatmap capture mode can no longer be triggered through a crafted front-end link. The capture script is enqueued only for a logged-in administrator with a valid nonce, and it no longer takes its asset URL from the page address (cross-site scripting reported by Patchstack).
 * **Fix:** Storage: "Reclaim this space now" gives honest figures. A table with no rows to reclaim says so instead of promising space that cannot come back, the estimate uses the space the server can really free, and the table list shows why a table is skipped.

@@ -146,7 +146,8 @@ class Opti_Behavior_Heatmap_Data_Protection {
 			if ( in_array( $table, $deferred, true ) ) {
 				continue;
 			}
-			$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $table ) );
+			// OPT-4094: look on the plugin database, with its own prefix.
+			$exists = Opti_Behavior_DB::table_exists( Opti_Behavior_DB::table( $table ) );
 			if ( ! $exists ) {
 				$missing_tables[] = $table;
 			}

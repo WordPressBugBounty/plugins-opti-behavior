@@ -62,7 +62,7 @@ trait Opti_Behavior_Exports_Trait {
 		);
 
 		foreach ( $pro_tables as $t ) {
-			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $t ) ) ) {
+			if ( Opti_Behavior_DB::table_exists( Opti_Behavior_DB::table( $t ) ) ) { // OPT-4094: plugin database.
 				$tables[] = $t;
 			}
 		}
@@ -124,7 +124,7 @@ trait Opti_Behavior_Exports_Trait {
 				continue;
 			}
 
-			$rows = $wpdb->get_results( $query, ARRAY_A );
+			$rows = Opti_Behavior_DB::db()->get_results( $query, ARRAY_A ); // OPT-4094: plugin tables.
 
 			if ( ! empty( $rows ) ) {
 				$this->stream_export_csv_line( array( strtoupper( $t ) ) );
@@ -169,7 +169,7 @@ trait Opti_Behavior_Exports_Trait {
 				continue;
 			}
 
-			$data['tables'][ $t ] = $wpdb->get_results( $query, ARRAY_A );
+			$data['tables'][ $t ] = Opti_Behavior_DB::db()->get_results( $query, ARRAY_A ); // OPT-4094: plugin tables.
 		}
 
 		echo wp_json_encode( $data );
@@ -190,7 +190,6 @@ trait Opti_Behavior_Exports_Trait {
 		}
 
 		global $wpdb;
-		$prefix = $wpdb->prefix;
 		$tables = $this->get_export_tables();
 
 		$this->stream_export_sql_line( "-- Opti-Behavior Analytics SQL Export\n" );
@@ -204,10 +203,10 @@ trait Opti_Behavior_Exports_Trait {
 				continue;
 			}
 
-			$rows = $wpdb->get_results( $query, ARRAY_A );
+			$rows = Opti_Behavior_DB::db()->get_results( $query, ARRAY_A ); // OPT-4094: plugin tables.
 
 			if ( ! empty( $rows ) ) {
-				$this->stream_export_sql_line( "\n-- Table: {$prefix}{$t}\n" );
+				$this->stream_export_sql_line( "\n-- Table: " . trim( $table_identifier, '`' ) . "\n" );
 				foreach ( $rows as $r ) {
 					$cols = array_map(
 						function ( $c ) {
@@ -314,7 +313,7 @@ trait Opti_Behavior_Exports_Trait {
 			return '';
 		}
 
-		$full_table = $wpdb->prefix . $table;
+		$full_table = Opti_Behavior_DB::table( $table ); // OPT-4094: separate-DB prefix.
 		if ( ! preg_match( '/^[A-Za-z0-9_]+$/', $full_table ) ) {
 			return '';
 		}

@@ -2342,7 +2342,8 @@ class Opti_Behavior_AB_Test_Database {
 		);
 
 		foreach ( $tables as $table ) {
-			$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}{$table}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			// OPT-4094: plugin tables live on the router database, with its prefix.
+			Opti_Behavior_DB::db()->query( 'DROP TABLE IF EXISTS ' . Opti_Behavior_DB::table( $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.NotPrepared
 		}
 	}
 
