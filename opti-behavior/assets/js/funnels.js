@@ -1364,6 +1364,24 @@
 				&& String(smartInsightsFunnelContext.funnelStep) === String(step.step_number);
 			const anchorClass = isAnchoredStep ? ' is-smart-insights-step' : '';
 
+			// Extra figures a host plugin declared for this step (PHP filter
+			// `opti_behavior_funnel_step_extras`, already text-only): one line
+			// each, same shape as Completed / Abandoned. No host = nothing here.
+			const extraRows = (Array.isArray(step.extras) ? step.extras : [])
+				.filter(function (cell) { return cell && cell.label && cell.value; })
+				.map(function (cell) {
+					const note = cell.note ? ` title="${escapeHtml(cell.note)}"` : '';
+					return `
+							<div class="funnel-metric-row funnel-metric-row--extra">
+								<div class="funnel-metric-section"${note}>
+									<div class="funnel-metric-label">${escapeHtml(cell.label)}</div>
+									<div class="funnel-metric-value">
+										<span class="value-number">${escapeHtml(cell.value)}</span>
+									</div>
+								</div>
+							</div>`;
+				}).join('');
+
 			const stepHtml = `
 				<div class="funnel-step-card${anchorClass}">
 					<div class="funnel-step-header">
@@ -1395,7 +1413,7 @@
 									<span class="value-percent negative">${abandonmentRate}%</span>
 								</div>
 							</div>
-						</div>
+						</div>${extraRows}
 					</div>
 				</div>
 			`;
@@ -1491,7 +1509,7 @@
 							.html(`
 								<input type="checkbox" class="country-checkbox" data-country="${normalizedCountryCode}" ${isChecked ? 'checked' : ''}>
 								<span class="fi fi-${countryCode}"></span>
-								<span class="country-name">${country.name.toUpperCase()}</span>
+								<span class="country-name">${escapeHtml(String(country.name || '').toUpperCase())}</span>
 							`);
 						$container.append($option);
 					});

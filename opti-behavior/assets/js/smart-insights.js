@@ -3357,8 +3357,10 @@
 
 
 	function loadSection(section, options) {
-		// Page X-Ray view open (OPT-2283): the list loads when its view shows.
-		if (section.getAttribute('data-ob-si-view-current') === 'pages') {
+		// Another view is open (OPT-2283 Page X-Ray, OPT-4025 a tab declared by
+		// another plugin): the list loads when its own view shows.
+		var currentView = section.getAttribute('data-ob-si-view-current');
+		if (currentView && currentView !== 'insights') {
 			section._obSiPendingLoad = options || {};
 			return Promise.resolve();
 		}
@@ -7034,7 +7036,13 @@
 				window.location.reload();
 				return;
 			}
-			var name = params.get('tab') === 'pages' ? 'pages' : 'insights';
+			// The view of the address when this screen prints one (OPT-4025: a tab
+			// declared by another plugin is printed only while it is open), else
+			// the list.
+			// Key characters only: the address is public, a `"]` in `tab` would
+			// break the selector of siView().
+			var want = (params.get('tab') || 'insights').replace(/[^a-z0-9_-]/gi, '');
+			var name = want && siView(section, want) ? want : 'insights';
 			if (name !== section.getAttribute('data-ob-si-view-current')) {
 				showView(section, bar, name, window.location.href, false);
 			}

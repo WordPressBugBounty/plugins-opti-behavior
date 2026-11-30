@@ -274,6 +274,12 @@ class Opti_Behavior_Heatmap_File_Storage {
 			return array( 'error' => 'File storage is disabled' );
 		}
 
+		// OPT-4319: the id becomes a file name. Same rule as the Pro entry point
+		// (OPT-4223), repeated here so no caller can put "../" or a ".php" in it.
+		if ( ! preg_match( '/^[A-Za-z0-9_-]{1,255}\z/', (string) $session_id ) ) {
+			return array( 'error' => 'Invalid session id' );
+		}
+
 		$timestamp = current_time( 'timestamp' );
 		$dir = $this->get_data_directory( 'recordings', $timestamp );
 
@@ -1869,8 +1875,8 @@ class Opti_Behavior_Heatmap_File_Storage {
 
 		$this->log( 'Directory: ' . $dir, 'debug' );
 
-		// Generate unique filename with microtime for uniqueness
-		$filename = 'events_' . $timestamp . '_' . uniqid() . '.json';
+		// Unique, non-guessable file name (uniqid() is only the clock in hex).
+		$filename = 'events_' . $timestamp . '_' . wp_generate_password( 24, false, false ) . '.json';
 		$filepath = $dir . $filename;
 
 		// Prepare data
@@ -2336,11 +2342,15 @@ class Opti_Behavior_Heatmap_File_Storage {
 	 * entries), never a recursive full-tree listing, so memory stays flat no
 	 * matter how large the backlog is.
 	 *
+	 * Public since OPT-3723: the cold-file compressor walks the same tree with
+	 * the same cursor, and a second copy of this walk would be a second place to
+	 * get the sharding wrong.
+	 *
 	 * @param string $after Cursor — last fully processed hour path ('' = start).
 	 * @param int    $limit Maximum number of hour paths to return.
 	 * @return array Sorted relative hour paths ('YYYY/MM/DD/HH') after $after.
 	 */
-	private function list_recording_hour_dirs( $after = '', $limit = 50 ) {
+	public function list_recording_hour_dirs( $after = '', $limit = 50 ) {
 		$root = $this->base_dir . 'recordings/';
 		if ( ! is_dir( $root ) || $limit < 1 ) {
 			return array();

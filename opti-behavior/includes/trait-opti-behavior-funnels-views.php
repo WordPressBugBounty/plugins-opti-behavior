@@ -617,6 +617,7 @@ trait Opti_Behavior_Funnels_Views_Trait {
 				'include_exit_page' => false,
 				'locked'            => (bool) $locked,
 				'upgrade_url'       => $upgrade_url,
+				'surface'           => 'funnel',
 			)
 		);
 	}

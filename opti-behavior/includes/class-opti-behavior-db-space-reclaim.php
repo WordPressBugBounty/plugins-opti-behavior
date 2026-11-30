@@ -25,7 +25,7 @@
  *    the reason it did not run.
  *
  * @package OptiBehavior
- * @since   1.11.2
+ * @since   1.11.1
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -299,7 +299,7 @@ class Opti_Behavior_DB_Space_Reclaim {
 		 * cannot be known. A host whose database lives on a volume PHP cannot
 		 * stat can answer here instead of losing the automatic rebuild.
 		 *
-		 * @since 1.11.2
+		 * @since 1.11.1
 		 * @param float|null $free Megabytes free, null = unknown.
 		 * @param string     $dir  `@@datadir`, '' when it is not a local path.
 		 */
@@ -418,7 +418,7 @@ class Opti_Behavior_DB_Space_Reclaim {
 		/**
 		 * The tables a rebuild may consider, already sized and judged.
 		 *
-		 * @since 1.11.2
+		 * @since 1.11.1
 		 * @param array[] $out One row per plugin table { name, mb, free_mb, reclaim_mb, live_rows, est_rows, rows_from, needed_mb, rows, eligible, reason }.
 		 */
 		$out = (array) apply_filters( 'opti_behavior_reclaim_candidates', $out );

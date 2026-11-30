@@ -101,6 +101,194 @@ class Opti_Behavior_AB_Test_Manager {
 		return self::$instance;
 	}
 
+	/**
+	 * Filter the data of a variant before it is stored.
+	 *
+	 * Called by every write of a variant (Opti_Behavior_AB_Test_Database::
+	 * insert_variant() / update_variant() and the variant-data AJAX merge).
+	 * A user who has `unfiltered_html` keeps the data byte for byte. Anyone
+	 * else gets what WordPress allows them in posts: no custom JavaScript,
+	 * HTML through wp_kses_post(), no event-handler attributes or
+	 * javascript: / data: values, and CSS without markup or script URLs.
+	 *
+	 * @param array|string $data Variant data (array or JSON string).
+	 * @return array|string Same type as the input.
+	 */
+	public static function sanitize_variant_data( $data ) {
+		if ( current_user_can( 'unfiltered_html' ) ) {
+			return $data;
+		}
+
+		if ( is_string( $data ) ) {
+			if ( '' === $data ) {
+				return $data;
+			}
+			$decoded = json_decode( $data, true );
+			if ( ! is_array( $decoded ) ) {
+				return '{}';
+			}
+			$clean = wp_json_encode( self::sanitize_variant_node( $decoded ) );
+			return false === $clean ? '{}' : $clean;
+		}
+
+		if ( ! is_array( $data ) ) {
+			return array();
+		}
+
+		return self::sanitize_variant_node( $data );
+	}
+
+	/**
+	 * Can the current user store custom JavaScript in a variant?
+	 *
+	 * @return bool
+	 */
+	public static function can_store_variant_js() {
+		return current_user_can( 'unfiltered_html' );
+	}
+
+	/**
+	 * Recursive part of sanitize_variant_data().
+	 *
+	 * @param array $node Variant data or one change.
+	 * @return array
+	 */
+	private static function sanitize_variant_node( array $node ) {
+		$action = isset( $node['action'] ) && is_string( $node['action'] ) ? $node['action'] : '';
+
+		foreach ( $node as $key => $value ) {
+			if ( 'js' === $key ) {
+				$node[ $key ] = '';
+				continue;
+			}
+			if ( is_array( $value ) ) {
+				if ( 'attributes' === $key ) {
+					$node[ $key ] = self::sanitize_variant_attributes( $value );
+				} else {
+					$node[ $key ] = self::sanitize_variant_node( $value );
+				}
+				continue;
+			}
+			if ( ! is_string( $value ) ) {
+				continue;
+			}
+
+			switch ( (string) $key ) {
+				case 'js':
+					$node[ $key ] = '';
+					break;
+				case 'html':
+				case 'insert_after':
+				case 'content':
+				case 'full_description':
+				case 'description':
+				case 'short_description':
+				case 'price_html':
+					$node[ $key ] = wp_kses_post( $value );
+					break;
+				case 'css':
+					$node[ $key ] = self::sanitize_variant_css( $value );
+					break;
+				case 'selector':
+					// Also printed inside a <style> rule by the renderer.
+					$node[ $key ] = str_replace( array( '<', '{', '}' ), '', $value );
+					break;
+				case 'image_src':
+				case 'image_url':
+				case 'url':
+				case 'redirect_url':
+				case 'page_url':
+					$node[ $key ] = esc_url_raw( $value );
+					break;
+				case 'attr_name':
+					if ( self::is_unsafe_attribute_name( $value ) ) {
+						$node[ $key ] = '';
+					}
+					break;
+				case 'value':
+					if ( 'html' === $action ) {
+						$node[ $key ] = wp_kses_post( $value );
+					} elseif ( 'css' === $action ) {
+						$node[ $key ] = self::sanitize_variant_css( $value );
+					} elseif ( 'attribute' === $action ) {
+						$name = isset( $node['attr_name'] ) && is_string( $node['attr_name'] ) ? $node['attr_name'] : '';
+						if ( self::is_unsafe_attribute_name( $name ) || self::is_unsafe_attribute_value( $value ) ) {
+							$node[ $key ] = '';
+						} elseif ( 'style' === strtolower( trim( $name ) ) ) {
+							$node[ $key ] = self::sanitize_variant_css( $value );
+						}
+					}
+					break;
+			}
+		}
+
+		return $node;
+	}
+
+	/**
+	 * Attributes map of a change: drop handlers and script / data URLs.
+	 *
+	 * @param array $attributes Attribute name => value.
+	 * @return array
+	 */
+	private static function sanitize_variant_attributes( array $attributes ) {
+		$clean = array();
+		foreach ( $attributes as $name => $value ) {
+			$name = (string) $name;
+			if ( self::is_unsafe_attribute_name( $name ) ) {
+				continue;
+			}
+			if ( is_array( $value ) || is_object( $value ) ) {
+				continue;
+			}
+			if ( null !== $value && self::is_unsafe_attribute_value( (string) $value ) ) {
+				continue;
+			}
+			if ( 'style' === strtolower( trim( $name ) ) && is_string( $value ) ) {
+				$value = self::sanitize_variant_css( $value );
+			}
+			$clean[ $name ] = $value;
+		}
+		return $clean;
+	}
+
+	/**
+	 * Event handlers (on*) and attributes that carry a whole document.
+	 *
+	 * @param string $name Attribute name.
+	 * @return bool
+	 */
+	private static function is_unsafe_attribute_name( $name ) {
+		$name = strtolower( trim( (string) $name ) );
+		return 0 === strpos( $name, 'on' ) || 'srcdoc' === $name || ! preg_match( '/^[a-z_:][a-z0-9_.:-]*$/', $name );
+	}
+
+	/**
+	 * Script or data URL, also when hidden behind entities, spaces or controls.
+	 *
+	 * @param string $value Attribute value.
+	 * @return bool
+	 */
+	private static function is_unsafe_attribute_value( $value ) {
+		$plain = html_entity_decode( (string) $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$plain = strtolower( preg_replace( '/[\x00-\x20\x7f]+/', '', $plain ) );
+		return (bool) preg_match( '/^(javascript|vbscript|data):/', $plain );
+	}
+
+	/**
+	 * CSS declarations: no markup (so no </style>), no expression(), no
+	 * script URLs, no behaviour bindings or imports.
+	 *
+	 * @param string $css CSS declarations.
+	 * @return string
+	 */
+	private static function sanitize_variant_css( $css ) {
+		$css = str_replace( array( '<', '>' ), '', wp_strip_all_tags( (string) $css ) );
+		$css = preg_replace( '/\\\\/', '', $css );
+		$css = preg_replace( '/expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding|behavior\s*:|@import/i', '', $css );
+		return (string) $css;
+	}
+
 	// =========================================================================
 	// Test CRUD
 	// =========================================================================

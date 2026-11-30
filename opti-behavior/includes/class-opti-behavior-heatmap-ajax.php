@@ -4311,13 +4311,14 @@ class Opti_Behavior_Heatmap_Ajax {
 		$search_likes = array_map( $needle_likes, $search_needles );
 		$social_likes = array_map( $needle_likes, $social_needles );
 
+		// OPT-4284: Paid Ads FIRST, one paid-visit rule (Opti-Behavior.php).
 		return "CASE
+				WHEN " . opti_behavior_paid_visit_sql( 's' ) . " THEN 'Paid Ads'
 				WHEN " . $external . " AND (" . implode( ' OR ', $ai_likes ) . ") THEN 'AI Assistants'
 				WHEN " . opti_behavior_ai_assistant_utm_sql() . " THEN 'AI Assistants'
 				WHEN " . $external . " AND (" . implode( ' OR ', $search_likes ) . ") THEN 'Organic Search'
 				WHEN " . $external . " AND (" . implode( ' OR ', $social_likes ) . ") THEN 'Social Media'
 				WHEN " . $external . " THEN 'Referral'
-				WHEN LOWER(TRIM(s.utm_medium)) IN ('cpc','ppc','paid','paid_search') OR LOWER(TRIM(s.utm_source)) IN ('cpc','ppc','paid','paid_search') THEN 'Paid Ads'
 				WHEN LOWER(TRIM(s.utm_medium)) IN ('email','newsletter') OR LOWER(TRIM(s.utm_source)) IN ('email','newsletter') THEN 'Email'
 				WHEN LOWER(TRIM(s.utm_medium)) IN ('social','social_media') OR LOWER(TRIM(s.utm_source)) IN ('social','social_media') THEN 'Social Media'
 				WHEN LOWER(TRIM(s.utm_medium)) = 'organic' OR LOWER(TRIM(s.utm_source)) = 'organic' THEN 'Organic Search'
@@ -7099,12 +7100,19 @@ class Opti_Behavior_Heatmap_Ajax {
 			wp_send_json_error( array( 'message' => 'Only same-site URLs are allowed' ) );
 		}
 
+		// The proxy only serves the background of a known heatmap page.
+		$page_id = isset( $_POST['page_id'] ) ? absint( wp_unslash( $_POST['page_id'] ) ) : 0;
+		if ( $page_id <= 0 || ! self::proxy_page_exists( $page_id ) ) {
+			wp_send_json_error( array( 'message' => 'Unknown page' ) );
+		}
+
 		// Fetch the page HTML server-side (bypasses CDN X-Frame-Options).
 		$response = wp_remote_get(
 			$url,
 			array(
 				'timeout'    => 30,
-				'sslverify'  => false,
+				// Same rule as WordPress core loopback requests (certificate checked by default).
+				'sslverify'  => (bool) apply_filters( 'https_local_ssl_verify', true ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core filter.
 				'user-agent' => 'OptiBehavior-HeatmapProxy/1.0',
 				'cookies'    => array(), // Fetch as guest (no cookies).
 			)
@@ -7117,6 +7125,10 @@ class Opti_Behavior_Heatmap_Ajax {
 		$status_code = wp_remote_retrieve_response_code( $response );
 		if ( $status_code < 200 || $status_code >= 400 ) {
 			wp_send_json_error( array( 'message' => 'Page returned HTTP ' . $status_code ) );
+		}
+
+		if ( ! self::proxy_is_html_response( $response ) ) {
+			wp_send_json_error( array( 'message' => 'Not an HTML page' ) );
 		}
 
 		$html = wp_remote_retrieve_body( $response );
@@ -7147,6 +7159,39 @@ class Opti_Behavior_Heatmap_Ajax {
 
 		// Return the HTML as a JSON response.
 		wp_send_json_success( array( 'html' => $html ) );
+	}
+
+	/**
+	 * Whether a proxied answer is an HTML document (Content-Type text/html or XHTML).
+	 *
+	 * @param array|WP_Error $response wp_remote_* answer.
+	 * @return bool
+	 */
+	public static function proxy_is_html_response( $response ) {
+		$type = wp_remote_retrieve_header( $response, 'content-type' );
+		if ( is_array( $type ) ) {
+			$type = end( $type );
+		}
+		$type = strtolower( trim( (string) $type ) );
+		return 0 === strpos( $type, 'text/html' ) || 0 === strpos( $type, 'application/xhtml+xml' );
+	}
+
+	/**
+	 * Whether a heatmap page id exists in the pages registry.
+	 *
+	 * @param int $page_id Page id.
+	 * @return bool
+	 */
+	public static function proxy_page_exists( $page_id ) {
+		global $wpdb;
+		$page_id = (int) $page_id;
+		if ( $page_id <= 0 ) {
+			return false;
+		}
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from Opti_Behavior_DB::table(); value bound via %d.
+		$found = Opti_Behavior_DB::db()->get_var( $wpdb->prepare( "SELECT id FROM " . Opti_Behavior_DB::table( 'pages' ) . " WHERE id = %d LIMIT 1", $page_id ) );
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		return null !== $found;
 	}
 
 	/**

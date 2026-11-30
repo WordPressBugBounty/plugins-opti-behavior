@@ -539,6 +539,12 @@ class Opti_Behavior_DB_Table_Migration {
 			return new WP_Error( 'no_tables', __( 'No plugin table was found in the current database.', 'opti-behavior' ) );
 		}
 
+		// OPT-4150: staging tables a cancelled (or crashed) replace round left in
+		// the destination are junk: no copy runs now, so none is in use. Without
+		// this, a retry writes straight into the final tables and the half-filled
+		// `_obnew` copies stay in that database for good.
+		self::drop_orphan_staging( $target, $target_prefix, wp_list_pluck( $tables, 'name' ) );
+
 		// OPT-3704: rows already sitting in a destination table are only emptied
 		// when they are the leftovers of an earlier attempt towards the SAME
 		// destination. Anything else is somebody's data: it is never truncated.
@@ -681,12 +687,14 @@ class Opti_Behavior_DB_Table_Migration {
 
 	/**
 	 * Cancel: the half-written copy is left where it is (never the live data),
-	 * and the setting is not changed.
+	 * and the setting is not changed. Only the staging tables of a replace
+	 * round (`_obnew`, OPT-4150) are dropped: they hold nothing of their own.
 	 *
 	 * @return array
 	 */
 	public static function cancel() {
 		$state              = self::state();
+		$was                = (string) $state['status'];
 		$state['status']    = 'cancelled';
 		$state['finished_at'] = time();
 		self::save_state( $state );
@@ -695,6 +703,10 @@ class Opti_Behavior_DB_Table_Migration {
 		$next = wp_next_scheduled( self::CRON_HOOK );
 		if ( $next ) {
 			wp_unschedule_event( $next, self::CRON_HOOK );
+		}
+
+		if ( in_array( $was, array( 'running', 'paused', 'error' ), true ) ) {
+			self::drop_cancelled_staging( $state );
 		}
 
 		return self::state();
@@ -1962,6 +1974,91 @@ class Opti_Behavior_DB_Table_Migration {
 			$target->query( 'DROP TABLE IF EXISTS ' . self::quote_table( $staging ) );
 			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		}
+	}
+
+	/**
+	 * Drop the staging tables of the copy just cancelled (OPT-4150).
+	 *
+	 * Only when no batch holds the lock: a round still writing into them is
+	 * left alone, and the next start() sweeps what remains.
+	 *
+	 * @param array $state State of the cancelled copy.
+	 * @return int Staging tables of the plan that were dropped.
+	 */
+	private static function drop_cancelled_staging( $state ) {
+		$staged = array();
+
+		foreach ( (array) $state['tables'] as $table ) {
+			$into = isset( $table['target'] ) ? (string) $table['target'] : '';
+			$at   = strlen( $into ) - strlen( self::STAGING_SUFFIX );
+
+			if ( $at > 0 && substr( $into, $at ) === self::STAGING_SUFFIX ) {
+				$staged[] = $table;
+			}
+		}
+
+		if ( empty( $staged ) || empty( $state['direction'] ) || ! self::claim_lock() ) {
+			return 0;
+		}
+
+		$ends = self::endpoints( $state );
+
+		if ( ! is_wp_error( $ends ) ) {
+			self::drop_staging_tables( $ends['target'], $staged );
+		}
+
+		self::release_endpoints();
+		self::release_lock();
+
+		return is_wp_error( $ends ) ? 0 : count( $staged );
+	}
+
+	/**
+	 * Drop every staging table of this plugin left in the destination
+	 * (OPT-4150).
+	 *
+	 * Only names `<prefix>optibehavior_…_obnew` / `<prefix>opti_behavior_…_obnew`:
+	 * never a final table, never a parked `_obold` copy, never a source table.
+	 * Called by start() only, when no copy runs.
+	 *
+	 * @param wpdb   $target        Destination connection.
+	 * @param string $target_prefix Table prefix in the destination.
+	 * @param array  $keep          Table names that must never be dropped.
+	 * @return int Tables dropped.
+	 */
+	private static function drop_orphan_staging( $target, $target_prefix, $keep = array() ) {
+		$keep    = array_map( 'strval', (array) $keep );
+		$dropped = 0;
+		$mark    = self::STAGING_SUFFIX;
+
+		foreach ( array( Opti_Behavior_DB::TABLE_PREFIX, Opti_Behavior_DB::LEGACY_TABLE_PREFIX ) as $family ) {
+			$start = (string) $target_prefix . $family;
+			$like  = $target->esc_like( $start ) . '%' . $target->esc_like( $mark );
+
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+			$names = $target->get_col( $target->prepare( 'SHOW TABLES LIKE %s', $like ) );
+			// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+
+			foreach ( (array) $names as $name ) {
+				$name = (string) $name;
+				$at   = strlen( $name ) - strlen( $mark );
+
+				if ( 0 !== strpos( $name, $start )
+					|| $at <= strlen( $start )
+					|| substr( $name, $at ) !== $mark
+					|| in_array( $name, $keep, true ) ) {
+					continue;
+				}
+
+				// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+				$target->query( 'DROP TABLE IF EXISTS ' . self::quote_table( $name ) );
+				// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+
+				++$dropped;
+			}
+		}
+
+		return $dropped;
 	}
 
 	/**

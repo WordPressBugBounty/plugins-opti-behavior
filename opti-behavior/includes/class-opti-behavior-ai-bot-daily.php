@@ -163,7 +163,7 @@ class Opti_Behavior_AI_Bot_Daily {
 	 * Whether this install still defers the AI bot counters (OPT-3722):
 	 * fresh-install marker and the table is not there yet.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool
 	 */
 	public static function table_deferred() {
@@ -180,7 +180,7 @@ class Opti_Behavior_AI_Bot_Daily {
 	/**
 	 * Create the deferred table just before the first counted pass.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool False only when the table is still unusable.
 	 */
 	public static function ensure_table() {

@@ -1,0 +1,10 @@
+IP geolocation by DB-IP (https://db-ip.com)
+
+File:      dbip-country-lite.mmdb (DB-IP Lite country database, https://db-ip.com/db/lite.php)
+Author:    DB-IP (https://db-ip.com)
+Licence:   Creative Commons Attribution 4.0 International (CC BY 4.0)
+           https://creativecommons.org/licenses/by/4.0/
+
+The database is not modified: the release tool (tools/update-geo-db.php) downloads the
+monthly .mmdb.gz file published by db-ip.com, only decompresses it, and checks that it can
+be read. The edition month of the bundled file is written in NOTICE.txt in this folder.

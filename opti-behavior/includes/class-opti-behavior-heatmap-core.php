@@ -544,6 +544,11 @@ class Opti_Behavior_Heatmap_Core {
 				}
 			}
 		);
+		// OPT-3723: gzip recordings of sessions closed for more than 24 h, in
+		// small background batches (the daily heatmap pass kicks the first tick).
+		if ( class_exists( 'Opti_Behavior_Cold_File_Compressor' ) ) {
+			Opti_Behavior_Cold_File_Compressor::register_hooks();
+		}
 		// 1.9.5: heatmaps only for pages that matter + one-time archive-page prune.
 		if ( class_exists( 'Opti_Behavior_Heatmap_Page_Type_Prune' ) ) {
 			Opti_Behavior_Heatmap_Page_Type_Prune::register_hooks();
@@ -2616,6 +2621,7 @@ class Opti_Behavior_Heatmap_Core {
 			'opti_behavior_db_size_cap_run',             // 'opti_behavior_db_size_cap_run' (one-off, run-now + continuation).
 			'opti_behavior_db_schema_migration_run',     // 'opti_behavior_db_schema_migration_run' (one-off).
 			'opti_behavior_db_space_reclaim_run',        // Opti_Behavior_DB_Space_Reclaim::HOOK (one-off, button + continuation).
+			'opti_behavior_cold_file_compress_run',      // Opti_Behavior_Cold_File_Compressor::HOOK (one-off, daily kick + continuation).
 			'opti_behavior_daily_heartbeat',                 // Free tracker daily heartbeat.
 			'opti_behavior_shop_weekly_report',              // Opti_Behavior_Shop_Report::CRON_HOOK (weekly shop e-mail, OPT-1229; stopped OPT-1735, kept for a clean uninstall).
 			// --- One-off events ---------------------------------------------------

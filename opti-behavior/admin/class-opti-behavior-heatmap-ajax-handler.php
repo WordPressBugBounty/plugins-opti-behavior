@@ -1325,13 +1325,25 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			) );
 
 			if ( $latest_id ) {
-				Opti_Behavior_DB::db()->update(
-					$pageviews_table,
-					array( 'view_time' => current_time( 'mysql' ) ),
-					array( 'id' => $latest_id ),
-					array( '%s' ),
-					array( '%d' )
-				);
+				// OPT-3911: the row exists, so there is nothing to do — and the
+				// heartbeat must NOT move its `view_time`. `view_time` is the
+				// moment the page was OPENED, and it is the only thing the
+				// navigation branch above has to tell a repeat visit from the
+				// milliseconds-apart race of a single page load.
+				//
+				// A heartbeat (or the keepalive unload beacon of the previous
+				// page, which can land seconds late on a loaded site) used to
+				// stamp `view_time` = now; a visitor coming back to that page
+				// just after was then inside the 5 s dedup window and his page
+				// view was silently merged into the old row. That is the "4
+				// pages opened, 3 page views, one try in two" loss seen by the
+				// QA of 1.11.1 (OPT-3906) — flaky by nature, because it depends
+				// on when the late beacon lands.
+				//
+				// Nothing else needs this write: scroll depth and time on page
+				// are persisted by the heartbeat handler itself (GREATEST()
+				// update on the session+page rows), and the visitor's liveness
+				// is read from the sessions table, never from here.
 				return;
 			}
 		}
@@ -1653,6 +1665,22 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	}
 
 	/**
+	 * Largest raw `data` field (and encoded legacy `recording` part) accepted
+	 * by the public record endpoint, in bytes (OPT-4449). The tracker sends
+	 * a few KB per call; legacy rows measured on real data stay far below.
+	 */
+	const MAX_RECORD_PAYLOAD = 1048576;
+
+	/**
+	 * Record payload cap, filterable (`opti_behavior_max_record_payload`).
+	 *
+	 * @return int Bytes (at least 1024).
+	 */
+	public static function max_record_payload() {
+		return max( 1024, absint( apply_filters( 'opti_behavior_max_record_payload', self::MAX_RECORD_PAYLOAD ) ) );
+	}
+
+	/**
 	 * AJAX handler for session recording
 	 */
 	public function ajax_session_record() {
@@ -1702,6 +1730,12 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		// phpcs:disable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON data must be decoded first, then individual values are sanitized in the processing logic
 		$raw_data = isset( $_POST['data'] ) ? wp_unslash( $_POST['data'] ) : '';
 		// phpcs:enable WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		// Size cap before any decoding (OPT-4449): 200 "ignored", like the ingest gate, so the tracker never retries.
+		$max_payload = self::max_record_payload();
+		if ( ! is_string( $raw_data ) || strlen( $raw_data ) > $max_payload ) {
+			$debug_manager->log( 'Session record ignored: payload larger than ' . $max_payload . ' bytes', 'warning', 'ajax' );
+			wp_send_json_success( array( 'status' => 'ignored' ) );
+		}
 		$data = json_decode( $raw_data, true );
 
 		// Validate json_decode result
@@ -1762,16 +1796,21 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 			default:
 				// Legacy recording data format
 				if ( isset( $data['recording'] ) ) {
+					$recording_json = json_encode( $data['recording'] );
+					if ( ! is_string( $recording_json ) || strlen( $recording_json ) > $max_payload ) {
+						$debug_manager->log( 'Session record ignored: recording larger than ' . $max_payload . ' bytes', 'warning', 'ajax' );
+						wp_send_json_success( array( 'status' => 'ignored' ) );
+					}
 					$recording_data = array(
 						'session_id'     => $session_id,
 						'page_id'        => $analytics->get_or_create_page_id(
 							isset( $data['url'] ) ? esc_url_raw( $data['url'] ) : '',
 							isset( $data['title'] ) ? sanitize_text_field( $data['title'] ) : ''
 						),
-						'recording_data' => json_encode( $data['recording'] ),
+						'recording_data' => $recording_json,
 						'start_time'     => current_time( 'mysql' ),
 						'duration'       => isset( $data['duration'] ) ? absint( $data['duration'] ) : 0,
-						'file_size'      => strlen( json_encode( $data['recording'] ) ),
+						'file_size'      => strlen( $recording_json ),
 					);
 
 					Opti_Behavior_DB::db()->insert(
@@ -3521,12 +3560,18 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	public function ajax_send_support_email() {
 		// Verify nonce
 		if ( ! isset( $_POST['nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['nonce'] ) ), 'opti_behavior_support_email' ) ) {
-			wp_send_json_error( array( 'message' => __( 'Security check failed', 'opti-behavior' ) ) );
+			wp_send_json_error( array( 'message' => __( 'Security check failed', 'opti-behavior' ) ), 403 );
 		}
 
 		// Verify user is logged in
 		if ( ! is_user_logged_in() ) {
-			wp_send_json_error( array( 'message' => __( 'You must be logged in to send a message', 'opti-behavior' ) ) );
+			wp_send_json_error( array( 'message' => __( 'You must be logged in to send a message', 'opti-behavior' ) ), 403 );
+		}
+
+		// Only site administrators (the users of the plugin screens) may send
+		// a message from the site (OPT-4215).
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Security check failed', 'opti-behavior' ) ), 403 );
 		}
 
 		// Sanitize and validate inputs
@@ -3546,12 +3591,16 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 		}
 
 		// Prepare email
+		// Fixed recipient; no value of the request goes into a header (the typed
+		// name / e-mail stay in the body). Reply-To = the administrator's own
+		// account address.
 		$to      = 'contact@optiuser.com';
-		$headers = array(
-			'Content-Type: text/html; charset=UTF-8',
-			'From: ' . $name . ' <' . $email . '>',
-			'Reply-To: ' . $email,
-		);
+		$headers = array( 'Content-Type: text/html; charset=UTF-8' );
+		$account = wp_get_current_user();
+		if ( $account && is_email( $account->user_email ) ) {
+			$headers[] = 'Reply-To: ' . $account->user_email;
+		}
+		$subject = str_replace( array( "\r", "\n" ), ' ', $subject );
 
 		// Build email body
 		$email_body = '<html><body>';
@@ -4006,7 +4055,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	 * What the Storage screen shows: reclaimable space per table, free disk
 	 * space, and the progress of a running rebuild (OPT-3721).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 */
 	public function ajax_reclaim_space_status() {
 		$this->guard_reclaim_space_request();
@@ -4017,7 +4066,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	 * Queue the rebuild of one table (or of every eligible table) and let the
 	 * background run do it — never the admin request (OPT-3721).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 */
 	public function ajax_reclaim_space_start() {
 		$this->guard_reclaim_space_request();
@@ -4046,7 +4095,7 @@ class Opti_Behavior_Heatmap_Ajax_Handler {
 	 * Stop what has not started yet. The table being rebuilt right now keeps
 	 * going: an ALTER cannot be cancelled safely (OPT-3721).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 */
 	public function ajax_reclaim_space_cancel() {
 		$this->guard_reclaim_space_request();

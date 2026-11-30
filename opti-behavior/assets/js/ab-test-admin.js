@@ -210,8 +210,8 @@
 		var html = '';
 
 		tests.forEach(function(test) {
-			var resultsUrl = cfg.ajax_url.replace('admin-ajax.php', 'admin.php') + '?page=opti-behavior-ab-testing&view=results&test_id=' + test.id + '&exclude_spam=' + getExcludeSpamFlag();
-			var editUrl    = cfg.ajax_url.replace('admin-ajax.php', 'admin.php') + '?page=opti-behavior-ab-testing&view=builder&test_id=' + test.id;
+			var resultsUrl = cfg.ajax_url.replace('admin-ajax.php', 'admin.php') + '?page=opti-behavior-ab-testing&view=results&test_id=' + ( parseInt( test.id, 10 ) || 0 ) + '&exclude_spam=' + getExcludeSpamFlag();
+			var editUrl    = cfg.ajax_url.replace('admin-ajax.php', 'admin.php') + '?page=opti-behavior-ab-testing&view=builder&test_id=' + ( parseInt( test.id, 10 ) || 0 );
 
 			var impressions = parseInt(test.total_impressions, 10) || 0;
 			var conversions = parseInt(test.primary_conversions !== undefined ? test.primary_conversions : test.total_conversions, 10) || 0;
@@ -3632,7 +3632,7 @@
 		switch ( goal.goal_type ) {
 			case 'page_visit':
 				if ( config.url ) {
-					var safeUrl = escAttr(config.url);
+					var safeUrl = /^https?:\/\//i.test( String( config.url ).trim() ) ? escAttr(config.url) : '#';
 					var human   = escHtml( config.url.replace(/^https?:\/\//, '').replace(/\/$/, '') );
 					rows += goalCardRow(( strings.gcc_url || 'URL' ), '<a href="' + safeUrl + '" target="_blank" rel="noopener">' + human + '</a>', true);
 				} else {

@@ -361,7 +361,7 @@ trait Opti_Behavior_Exports_Trait {
 			if ( is_array( $field ) || is_object( $field ) ) {
 				$field = wp_json_encode( $field );
 			}
-			$field = (string) $field;
+			$field = Opti_Behavior_Dashboard_Exporter::guard_csv_formula( (string) $field );
 			if ( preg_match( '/[,"\\\\\r\n\t ]/', $field ) ) {
 				$field = '"' . str_replace( '"', '""', $field ) . '"';
 			}

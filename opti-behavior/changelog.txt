@@ -2,6 +2,27 @@
 
 The canonical, always up-to-date changelog is published at https://optiuser.com/opti-behavior/changelog/
 
+= 1.11.3 - 2026-11-30 =
+* **Change:** Smart Insights accepts extra tabs from Opti-Behavior Pro (Pro 1.11.3 adds an "Ads Insight" tab). The Free plugin collects no advertising data.
+* **Change:** Scheduled e-mail reports: an Ads block is shown when Opti-Behavior Pro provides one.
+* **Feature:** Traffic: sites behind a CDN or a reverse proxy. A new setting, "My site is behind a CDN or reverse proxy" (off by default), counts your visitors one by one instead of as one person, and the Setup check warns when every visit reaches WordPress from the same address.
+* **Change:** Dashboard: a card presents Smart Ads Insight, a feature of Opti-Behavior Pro. It is not shown when Opti-Behavior Pro provides Smart Ads Insight.
+* **Change:** Settings: an Ads tab presents Smart Ads Insight, a feature of Opti-Behavior Pro (locked in the Free plugin).
+* **Feature:** Traffic: visits tagged utm_medium=paid_social (also paidsocial or paid-social, the tag of Meta ads) are counted in the Paid Ads channel.
+* **Fix:** Traffic: more visits from ads are counted in the Paid Ads channel: utm_medium ads, ad, cpm, cpv, cpa, display, banner, retargeting, remarketing or socialpaid, any utm_medium that starts with "paid" (upper or lower case, with or without spaces, "-" or "_"), and visits without utm_medium that land with an ad click id (gclid, gbraid, wbraid, dclid, msclkid, ttclid, twclid, li_fat_id, yclid; fbclid alone is not enough). They were counted in another channel, such as Social Media or Other: that channel goes down by the same number, also for past periods (nothing is lost, visits are reclassified when read).
+* **Maintenance:** Storage: recording files of sessions closed for more than 24 hours are compressed in the background, in small batches. Each file is checked against the original before the original is removed. The `opti_behavior_cold_file_compression` filter switches it off.
+* **Fix:** A visitor who opens the same page again now gets a new page view. Before, the second view could be merged into the first one.
+* **Fix:** Separate database: data exports, maintenance tasks, segment comparisons and A/B test deletion read the plugin tables in the separate database.
+* **Fix:** Separate database: Settings > Danger Zone (reset, delete by date range, table sizes) and Smart Cleanup now work on the plugin tables in the separate database. Before, the reset removed nothing and sizes showed 0.
+* **Fix:** Storage: while the data folder is moved, the file and size counters are exact and keep moving. Uninstalling also removes three storage options that were left behind.
+* **Fix:** Storage: after you cancel a copy of the tables and start it again, the destination database no longer keeps the unfinished working tables of the cancelled copy.
+* **Fix:** Smart Insights: "How it works" no longer says "Waiting for your first visitors" on a site that already has recorded data.
+* **Fix:** Settings: tooltip bubbles and disabled Storage choice cards are easier to read (contrast, keyboard focus, small screens).
+* **Fix:** The sentence under a block of the email report is no longer cut in the middle.
+* **Fix:** Storage screen: the missing translations (French, Spanish, German, Italian, Portuguese) are added.
+* **Fix:** Storage: while an Opti-Behavior Pro older than 1.11.1 is active, the data folder can no longer be moved out of the default folder. That move made every recorded session invisible on a real site (nothing was deleted): the old Pro only reads the default folder. The Storage screen says what to do, going back to the default folder stays possible, and a warning appears if your data is already elsewhere.
+* **Fix (security):** Hardening of A/B test variant content and heatmap preview.
+
 = 1.11.2 - 2026-11-22 =
 * **Fix:** Per-page stats (front stats bar, editor meta box, Page X-Ray) were empty when the plugin tables live in a separate database.
 

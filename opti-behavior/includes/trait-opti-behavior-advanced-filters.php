@@ -379,13 +379,16 @@ trait Opti_Behavior_Advanced_Filters_Trait {
 			$social_likes[] = $needle_likes( $needle );
 		}
 
+		// OPT-4284: Paid Ads is tested FIRST, with the one paid-visit rule: an ad
+		// click arrives with a Facebook / Google referrer and must not end in
+		// Social Media / Organic Search.
 		return "CASE
+				WHEN " . opti_behavior_paid_visit_sql( 's' ) . " THEN 'Paid Ads'
 				WHEN " . $external . " AND (" . implode( ' OR ', $ai_likes ) . ") THEN 'AI Assistants'
 				WHEN " . opti_behavior_ai_assistant_utm_sql() . " THEN 'AI Assistants'
 				WHEN " . $external . " AND (" . implode( ' OR ', $search_likes ) . ") THEN 'Organic Search'
 				WHEN " . $external . " AND (" . implode( ' OR ', $social_likes ) . ") THEN 'Social Media'
 				WHEN " . $external . " THEN 'Referral'
-				WHEN LOWER(TRIM(s.utm_medium)) IN ('cpc','ppc','paid','paid_search') OR LOWER(TRIM(s.utm_source)) IN ('cpc','ppc','paid','paid_search') THEN 'Paid Ads'
 				WHEN LOWER(TRIM(s.utm_medium)) IN ('email','newsletter') OR LOWER(TRIM(s.utm_source)) IN ('email','newsletter') THEN 'Email'
 				WHEN LOWER(TRIM(s.utm_medium)) IN ('social','social_media') OR LOWER(TRIM(s.utm_source)) IN ('social','social_media') THEN 'Social Media'
 				WHEN LOWER(TRIM(s.utm_medium)) = 'organic' OR LOWER(TRIM(s.utm_source)) = 'organic' THEN 'Organic Search'
@@ -485,6 +488,9 @@ trait Opti_Behavior_Advanced_Filters_Trait {
 		$include_exit_page = ! array_key_exists( 'include_exit_page', $args ) || (bool) $args['include_exit_page'];
 		$locked            = ! empty( $args['locked'] );
 		$upgrade_url       = isset( $args['upgrade_url'] ) ? (string) $args['upgrade_url'] : '';
+		// Which screen draws the panel ('funnel', '' = dashboard). Only passed to
+		// the neutral slot of column 3 below; nothing else reads it.
+		$surface           = isset( $args['surface'] ) ? (string) $args['surface'] : '';
 		$disabled          = $locked ? ' disabled' : '';
 		$panel_class       = 'advanced-filters-panel' . ( $locked ? ' is-locked' : '' );
 		?>
@@ -591,6 +597,19 @@ trait Opti_Behavior_Advanced_Filters_Trait {
 							<option value="Referral"><?php esc_html_e( 'Referral', 'opti-behavior' ); ?></option>
 						</select>
 					</div>
+
+					<?php
+					/**
+					 * Neutral slot in the "Pages & Traffic" column: a host plugin
+					 * may print one more traffic control here. Nothing is printed
+					 * by this plugin, and a surface that does not read the extra
+					 * control gets nothing (the surface name is passed on).
+					 *
+					 * @param string $surface Surface asking for the panel ('funnel', '' = dashboard).
+					 * @param bool   $locked  Locked (free) variant.
+					 */
+					do_action( 'opti_behavior_advanced_filters_traffic_column', $surface, $locked );
+					?>
 				</div>
 
 				<!-- Column 4: UTM Parameters -->

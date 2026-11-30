@@ -321,8 +321,15 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
                 // Same row trend contract as the dimension widgets above (OPT-2294).
                 case 'referrers':
+                    $referrer_rows = $this->get_referrers_data( $start_date, $end_date, $filters );
                     return array(
-                        'referrers'               => $this->get_referrers_data( $start_date, $end_date, $filters ),
+                        'referrers'               => $referrer_rows,
+                        // OPT-4008 (lot D 4.c): columns / sub-lines another plugin
+                        // declares. Asked outside the widget cache (money figures),
+                        // and empty as long as nothing answers.
+                        'referrers_extras'        => method_exists( $this, 'get_referrer_source_extras' )
+                            ? $this->get_referrer_source_extras( $referrer_rows, $start_date, $end_date, $filters )
+                            : array(),
                         'previous_not_comparable' => $this->is_dimension_previous_not_comparable( $start_date, $end_date ),
                     );
 
@@ -1584,6 +1591,27 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
         }
 
         /**
+         * Real name of a Danger Zone manifest table.
+         *
+         * Plugin tables follow the storage routing (separate database or own
+         * prefix, OPT-3722): `$wpdb->prefix` alone pointed at a table that does
+         * not exist there, so Reset / range delete / sizes silently did nothing.
+         *
+         * @since 1.11.3
+         * @param string $name Manifest table name without prefix.
+         * @return string Full table name.
+         */
+        private function danger_zone_table_name( $name ) {
+            global $wpdb;
+
+            if ( ! class_exists( 'Opti_Behavior_DB' ) ) {
+                return $wpdb->prefix . $name;
+            }
+
+            return Opti_Behavior_DB::full_name( $name );
+        }
+
+        /**
          * Group the canonical manifest by category.
          *
          * @since 1.0.8.31
@@ -1749,7 +1777,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             $table_names = array();
             foreach ( $categories_map as $tables ) {
                 foreach ( $tables as $table ) {
-                    $table_names[] = $wpdb->prefix . $table['name'];
+                    $table_names[] = $this->danger_zone_table_name( $table['name'] );
                 }
             }
             $table_names = array_values( array_unique( $table_names ) );
@@ -1822,7 +1850,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
             foreach ( $categories_map as $category_key => $tables ) {
                 $db_bytes = 0;
                 foreach ( $tables as $table ) {
-                    $full_name = $wpdb->prefix . $table['name'];
+                    $full_name = $this->danger_zone_table_name( $table['name'] );
                     if ( isset( $table_sizes[ $full_name ] ) ) {
                         $db_bytes += $table_sizes[ $full_name ];
                     }
@@ -3161,7 +3189,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
                 // Optimize only the tables that were actually truncated in this run
                 foreach ( $tables as $tbl ) {
-                    $tbl_name = $wpdb->prefix . $tbl['name'];
+                    $tbl_name = $this->danger_zone_table_name( $tbl['name'] );
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
                     $tbl_exists = Opti_Behavior_DB::db_for( $tbl_name )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tbl_name ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name safely derived from $wpdb->prefix.
@@ -3258,7 +3286,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             for ( $table_index = $start_step; $table_index < $next_step; $table_index++ ) {
                 $current_table = $tables[ $table_index ];
-                $table_name    = $wpdb->prefix . $current_table['name'];
+                $table_name    = $this->danger_zone_table_name( $current_table['name'] );
 
                 // Check if table exists before truncating.
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -3523,7 +3551,7 @@ if ( ! trait_exists( 'opti_behavior_Ajax_Handlers_Trait' ) ) {
 
             // Delete from current table
             $current_table = $tables[ $step ];
-            $table_name = $wpdb->prefix . $current_table['name'];
+            $table_name = $this->danger_zone_table_name( $current_table['name'] );
 
             // Check if table and column exist
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching

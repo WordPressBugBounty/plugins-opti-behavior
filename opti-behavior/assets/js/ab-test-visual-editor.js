@@ -2172,7 +2172,7 @@
         escHtml: function (str) {
             var div = document.createElement('div');
             div.textContent = str;
-            return div.innerHTML;
+            return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#039;'); // OPT-4319: attribute-safe
         },
 
         /**

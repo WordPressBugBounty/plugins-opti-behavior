@@ -725,7 +725,11 @@ class Opti_Behavior_AB_Test_Visual_Editor {
 							<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
 							<span><?php esc_html_e( 'Runs once per visitor on page load. Receives el = the selected element.', 'opti-behavior' ); ?></span>
 						</div>
-						<textarea id="opti-ab-ve-js-editor" class="opti-ab-ve-textarea opti-ab-ve-textarea--code" rows="10" placeholder="// el.classList.add('promo');&#10;// el.addEventListener('click', function(){ /* … */ });"></textarea>
+						<?php $opti_ab_can_js = Opti_Behavior_AB_Test_Manager::can_store_variant_js(); ?>
+						<?php if ( ! $opti_ab_can_js ) : ?>
+							<p class="opti-ab-ve-help opti-ab-ve-js-locked"><?php esc_html_e( 'Custom JavaScript needs the WordPress "unfiltered_html" capability. Ask a network administrator.', 'opti-behavior' ); ?></p>
+						<?php endif; ?>
+						<textarea id="opti-ab-ve-js-editor" class="opti-ab-ve-textarea opti-ab-ve-textarea--code" rows="10"<?php disabled( ! $opti_ab_can_js ); ?> placeholder="// el.classList.add('promo');&#10;// el.addEventListener('click', function(){ /* … */ });"></textarea>
 						<p class="opti-ab-ve-help"><?php esc_html_e( 'Your code is wrapped in: function(el){ /* your code */ }(document.querySelector(selector)). Do not include &lt;script&gt; tags.', 'opti-behavior' ); ?></p>
 					</div>
 

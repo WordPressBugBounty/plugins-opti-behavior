@@ -256,7 +256,7 @@ final class Opti_Behavior_Page_Analytics_Repository {
 			)
 		);
 
-		return 'opti_behavior_pm_' . substr( md5( (string) $sig ), 0, 26 );
+		return 'opti_behavior_pm_'. substr( md5( (string) $sig ), 0, 26 );
 	}
 
 	/**

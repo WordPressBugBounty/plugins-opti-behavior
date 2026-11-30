@@ -754,6 +754,31 @@ if ( ! function_exists( 'opti_behavior_get_change_html' ) ) {
 					<?php endif; ?>
 
 					<?php
+					// Ads (Pro block of the report signals engine, OPT-4136): no spend / no visit from ads = no block.
+					$opti_behavior_ads = Opti_Behavior_Report_Mailer::signal_block( $report, 'ads' );
+					if ( $opti_behavior_ads && 'data' === ( $opti_behavior_ads['state'] ?? '' ) && ! empty( $opti_behavior_ads['figures'] ) ) :
+						?>
+					<!-- Ads Section (Pro) -->
+					<tr>
+						<td style="padding: 0 40px 32px;">
+							<h2 style="margin: 0 0 16px 0; font-size: 16px; font-weight: 600; color: #18181b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;"><?php echo esc_html( $opti_behavior_ads['title'] ?? '' ); ?></h2>
+							<table class="ob-t" role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border: 1px solid #e5e7eb; border-radius: 8px; border-collapse: separate;">
+								<?php foreach ( $opti_behavior_ads['figures'] as $opti_behavior_fig ) : ?>
+								<tr>
+									<td style="padding: 12px 16px; font-size: 14px; color: #52525b; border-bottom: 1px solid #e5e7eb; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;"><?php echo esc_html( $opti_behavior_fig['label'] ?? '' ); ?></td>
+									<td style="padding: 12px 16px; text-align: right; font-size: 14px; color: #18181b; font-weight: 600; word-break: break-word; border-bottom: 1px solid #e5e7eb; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;"><?php echo esc_html( $opti_behavior_fig['value'] ?? '' ); ?></td>
+								</tr>
+								<?php endforeach; ?>
+							</table>
+							<?php echo wp_kses_post( Opti_Behavior_Report_Mailer::hint_html( Opti_Behavior_Report_Mailer::block_hint( 'ads', $opti_behavior_ads, $opti_behavior_hint_ctx ) ) ); ?>
+							<?php if ( ! empty( $opti_behavior_ads['url'] ) && ! empty( $opti_behavior_ads['link'] ) ) : ?>
+							<p style="margin: 12px 0 0 0; font-size: 13px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;"><a href="<?php echo esc_url( $opti_behavior_ads['url'] ); ?>" style="color: #4f46e5; text-decoration: none; font-weight: 600;"><?php echo esc_html( $opti_behavior_ads['link'] ); ?></a></p>
+							<?php endif; ?>
+						</td>
+					</tr>
+					<?php endif; ?>
+
+					<?php
 					// Shop block (OPT-1735), after A/B Testing (design OPT-1645, QA OPT-1651): numbers of this period, Pro "Money at stake" or the grey Pro line.
 					if ( ! empty( $report['sections']['shop']['totals'] ) && class_exists( 'Opti_Behavior_Shop_Report' ) ) {
 						$opti_behavior_shop = $report['sections']['shop'];

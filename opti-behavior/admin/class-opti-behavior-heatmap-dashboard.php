@@ -157,6 +157,11 @@ class Opti_Behavior_Heatmap_Dashboard {
 	private static $hm_daily_index_available = null;
 
 	/**
+	 * Nonce action of the Settings "Download log" link (OPT-4443).
+	 */
+	const DEBUG_LOG_DOWNLOAD_NONCE = 'opti_behavior_download_debug_log';
+
+	/**
 	 * Background heatmap DB/file sync reconciliation (spec §3b/§3c).
 	 *
 	 * A recurring WP-Cron job populates the {@see self::HEATMAP_SYNC_TRANSIENT}
@@ -167,7 +172,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 	 *
 	 * @since 1.8.x
 	 */
-	const HEATMAP_SYNC_CRON_HOOK     = 'opti_behavior_heatmap_sync_reconcile';
+	const HEATMAP_SYNC_CRON_HOOK    = 'opti_behavior_heatmap_sync_reconcile';
 	const HEATMAP_SYNC_CURSOR_OPTION = 'opti_behavior_heatmap_sync_cursor';
 	const HEATMAP_SYNC_TRANSIENT     = 'opti_behavior_heatmap_sync_status';
 	const HEATMAP_SYNC_LOCK_NAME     = 'opti_behavior_heatmap_sync_reconcile';
@@ -12834,7 +12839,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		if ( __( 'Direct / None', 'opti-behavior' ) === $label ) {
 			return 'direct';
 		}
-		if ( in_array( $label, array( 'Google Ads', 'Microsoft Ads', 'Facebook Ads', 'Twitter Ads', 'TikTok Ads', 'Paid Ads', 'Paid Search' ), true ) ) {
+		if ( in_array( $label, array( 'Google Ads', 'Microsoft Ads', 'Facebook Ads', 'Twitter Ads', 'TikTok Ads', 'Paid Ads', 'Paid Search', 'Paid Social' ), true ) ) {
 			return 'paid';
 		}
 		if ( 'Email' === $label ) {
@@ -16616,7 +16621,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$cache_seed = class_exists( 'Opti_Behavior_Stats_Context' )
 			? Opti_Behavior_Stats_Context::cache_key( $context )
 			: md5( $start_date . '|' . $end_date );
-		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_referrers_' . md5( 'dim-v4-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
+		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_referrers_' . md5( 'dim-v5-paid|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
 		$cached     = $this->get_dashboard_widget_cached_data( $cache_key, $start_date, $end_date, 'referrers' );
 		if ( false !== $cached ) {
 			return $cached;
@@ -16673,15 +16678,20 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$join        = ! empty( $filters ) ? ' LEFT JOIN ' . Opti_Behavior_DB::table( 'visitors' ) . ' v ON s.visitor_id = v.id' : '';
 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 
+		// OPT-4332: "paid" is decided by THE paid-visit rule only (SQL twin, with
+		// the extra rule of another plugin for the screen period), the same
+		// test as Paid Ads of the Traffic Channel CASE; never by hand below.
+		$paid_sql = opti_behavior_paid_visit_sql( 's', null, null, opti_behavior_paid_visit_period( $start_date, $end_date ) );
+
 		// Pull sessions in the range. We fetch referrer, entry_page (for UTM/click ids), and basic counts.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Analytics data requires direct DB queries; table name from $wpdb->prefix.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter
 		$rows = Opti_Behavior_DB::db()->get_results( $wpdb->prepare(
-			"SELECT s.referrer AS raw_ref, s.utm_source AS raw_utm, s.utm_medium AS raw_med, s.entry_page AS entry_url, COUNT(DISTINCT s.id) AS cnt
+			"SELECT s.referrer AS raw_ref, s.utm_source AS raw_utm, s.utm_medium AS raw_med, s.entry_page AS entry_url, IF(" . $paid_sql . ", 1, 0) AS is_paid, COUNT(DISTINCT s.id) AS cnt
 			 FROM " . Opti_Behavior_DB::table( 'sessions' ) . " s" . $join . "
 			 WHERE s.start_time BETWEEN %s AND %s" . $spam_clause . $filter_sql['where'] . "
-			 GROUP BY s.referrer, s.utm_source, s.utm_medium, s.entry_page
+			 GROUP BY s.referrer, s.utm_source, s.utm_medium, s.entry_page, is_paid
 			 ORDER BY cnt DESC
 			 LIMIT 5000",
 			$params
@@ -16697,25 +16707,27 @@ class Opti_Behavior_Heatmap_Dashboard {
 		list( $search_map, $social_map, $ai_map ) = $this->get_traffic_channel_domain_maps();
 		// The widget names a source, whatever its channel: AI assistants are named like search engines.
 		$search_map     = $ai_map + $search_map;
-		$paid_click_ids = array('gclid','msclkid','fbclid','twclid','ttclid','yclid','gbraid','wbraid','mc_eid');
 
 		foreach ( (array)$rows as $r ) {
 			$ref = is_string($r->raw_ref) ? trim($r->raw_ref) : '';
 			$utm = is_string($r->raw_utm) ? trim($r->raw_utm) : '';
 			$med = is_string($r->raw_med) ? trim($r->raw_med) : '';
 			$entry = is_string($r->entry_url) ? trim($r->entry_url) : '';
+
+			// OPT-4332: a paid visit (flag of the one rule) is Paid first, like the
+			// Traffic Channel CASE, whatever its referrer or utm_source; the
+			// shared helper only names it (Google Ads, Paid Search, Paid Ads…).
+			if ( ! empty( $r->is_paid ) ) {
+				$label = opti_behavior_paid_visit_label( $med, $entry );
+				$agg[ $label ] = ( $agg[ $label ] ?? 0 ) + intval( $r->cnt );
+				continue;
+			}
+
 			$host = '';
 			if ($ref !== '') { $host = wp_parse_url($ref, PHP_URL_HOST) ?: ''; }
 			// Same-site referrer => direct (strip www. for robust comparison)
 			$host_clean = $host ? preg_replace( '/^www\./i', '', $host ) : '';
 			if ($host_clean && $site_host_clean && strcasecmp($host_clean, $site_host_clean) === 0) { $host = ''; }
-
-			// Inspect entry_page query for click IDs and UTM
-			$qs = $entry ? wp_parse_url($entry, PHP_URL_QUERY) : '';
-			$params = array();
-			if ($qs) { parse_str($qs, $params); }
-			$has_click_id = false;
-			foreach ($paid_click_ids as $cid) { if (!empty($params[$cid])) { $has_click_id = true; break; } }
 
 			$label = 'Direct / None';
 
@@ -16725,21 +16737,13 @@ class Opti_Behavior_Heatmap_Dashboard {
 				if ( '' === $name ) { $name = $this->match_referrer_domain_map( $host, $social_map ); }
 				$label = ( '' !== $name ) ? $name : $host;
 			} else {
-				// No referrer; check click IDs and UTM
-				if ($has_click_id) {
-					if (!empty($params['gclid']))      { $label = 'Google Ads'; }
-					elseif (!empty($params['msclkid'])) { $label = 'Microsoft Ads'; }
-					elseif (!empty($params['fbclid']))  { $label = 'Facebook Ads'; }
-					elseif (!empty($params['twclid']))  { $label = 'Twitter Ads'; }
-					elseif (!empty($params['ttclid']))  { $label = 'TikTok Ads'; }
-					else { $label = 'Paid Ads'; }
-				} elseif ($utm !== '' || $med !== '') {
+				// No referrer: UTM tags (a paid visit never reaches this point).
+				if ($utm !== '' || $med !== '') {
 					// Prefer utm_source; fall back to utm_medium to categorize
 					$src = $utm !== '' ? $utm : $med;
 					// normalize some common values
 					$src_l = strtolower($src);
-					if (in_array($src_l, array('cpc','ppc','paid','paid_search'))) { $label = 'Paid Search'; }
-					elseif (in_array($src_l, array('email','newsletter'))) { $label = 'Email'; }
+					if (in_array($src_l, array('email','newsletter'))) { $label = 'Email'; }
 					elseif (in_array($src_l, array('social','social_media'))) { $label = 'Social'; }
 					else { $label = $src; }
 				} else {
@@ -16829,7 +16833,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			$favicon_url = '';
 
 			// Try to extract domain from referrer label
-			if ( $k !== 'Direct / None' && $k !== 'Paid Ads' && $k !== 'Paid Search' && $k !== 'Email' && $k !== 'Social' && $k !== 'Unclassified' && $k !== 'Other' ) {
+			if ( $k !== 'Direct / None' && $k !== 'Paid Ads' && $k !== 'Paid Search' && $k !== 'Paid Social' && $k !== 'Email' && $k !== 'Social' && $k !== 'Unclassified' && $k !== 'Other' ) {
 				// Check if it's a known service (e.g., "Google", "Facebook")
 				$known_domains = $this->get_referrer_known_domains();
 
@@ -16860,6 +16864,10 @@ class Opti_Behavior_Heatmap_Dashboard {
 				'count' => intval($agg[$k]),
 				'domain' => $domain,
 				'favicon_url' => $favicon_url,
+				// Raw, never translated name of the source: the stable id another
+				// plugin matches its extra cells on (OPT-4008, lot D 4.c). `_key`
+				// cannot serve, add_dimension_previous_counts() removes it.
+				'source' => (string) $k,
 				'_key' => (string) $k,
 			);
 		}
@@ -16888,6 +16896,198 @@ class Opti_Behavior_Heatmap_Dashboard {
 	}
 
 	/**
+	 * Extra Referrers columns another plugin may declare (OPT-4008, lot D 4.c).
+	 */
+	const TRAFFIC_SOURCE_EXTRA_COLUMNS = 2;
+
+	/**
+	 * Extra sub-lines one source row may carry.
+	 */
+	const TRAFFIC_SOURCE_EXTRA_LINES = 3;
+
+	/**
+	 * Extra columns and sub-lines of the Referrers widget, declared by another
+	 * plugin (OPT-4008, lot D point 4.c).
+	 *
+	 * NEUTRAL slot: Free asks, cleans and prints. It computes nothing, it never
+	 * changes a visitor count of its own rows, and no answer means no extra
+	 * column at all — Free alone is exactly the widget it always was.
+	 *
+	 * Filter `opti_behavior_traffic_source_extras( array $extras, array $context )`:
+	 *   $context = { start, end, filters, sources } where `sources` holds the raw
+	 *   source names of the shown rows (`source` of each row), in display order.
+	 *   $extras  = {
+	 *     columns  : list of { id, label }                  (2 at most),
+	 *     cells    : source => column id => text already formatted,
+	 *     children : source => list of { label, count, cells } (sub-lines),
+	 *   }
+	 * A cell without a value is printed as a dash by the renderer, never as 0.
+	 *
+	 * @since 1.10.0
+	 * @param array  $rows       Referrers widget rows (read-only).
+	 * @param string $start_date Range start.
+	 * @param string $end_date   Range end.
+	 * @param array  $filters    Sanitized advanced filters.
+	 * @return array Cleaned extras, empty array when nothing was declared.
+	 */
+	private function get_referrer_source_extras( array $rows, $start_date, $end_date, array $filters = array() ) {
+		if ( empty( $rows ) ) {
+			return array();
+		}
+
+		$sources = array();
+		foreach ( $rows as $row ) {
+			if ( is_array( $row ) && isset( $row['source'] ) && '' !== (string) $row['source'] ) {
+				$sources[] = (string) $row['source'];
+			}
+		}
+		if ( empty( $sources ) ) {
+			return array();
+		}
+
+		// A broken extension must cost the widget nothing.
+		try {
+			$answer = apply_filters(
+				'opti_behavior_traffic_source_extras',
+				array(),
+				array(
+					'start'   => (string) $start_date,
+					'end'     => (string) $end_date,
+					'filters' => $filters,
+					'sources' => $sources,
+				)
+			);
+		} catch ( Exception $e ) {
+			return array();
+		} catch ( Throwable $e ) {
+			return array();
+		}
+
+		return self::clean_traffic_source_extras( $answer, $sources );
+	}
+
+	/**
+	 * Clean an answer of `opti_behavior_traffic_source_extras` (pure).
+	 *
+	 * Unknown sources, unknown column ids, non-scalar values and anything over
+	 * the two limits are dropped; every label and value comes out as plain text.
+	 *
+	 * @since 1.10.0
+	 * @param mixed $extras  Raw answer of the filter.
+	 * @param array $sources Raw source names of the shown rows.
+	 * @return array
+	 */
+	private static function clean_traffic_source_extras( $extras, array $sources ) {
+		if ( ! is_array( $extras ) || empty( $extras['columns'] ) || ! is_array( $extras['columns'] ) ) {
+			return array();
+		}
+
+		$columns = array();
+		$ids     = array();
+		foreach ( $extras['columns'] as $column ) {
+			if ( count( $columns ) >= self::TRAFFIC_SOURCE_EXTRA_COLUMNS ) {
+				break;
+			}
+			if ( ! is_array( $column ) || ! isset( $column['id'] ) || ! isset( $column['label'] ) || ! is_scalar( $column['id'] ) || ! is_scalar( $column['label'] ) ) {
+				continue;
+			}
+			$id    = sanitize_key( (string) $column['id'] );
+			$label = sanitize_text_field( (string) $column['label'] );
+			if ( '' === $id || '' === $label || isset( $ids[ $id ] ) ) {
+				continue;
+			}
+			$ids[ $id ] = true;
+			$columns[]  = array(
+				'id'    => $id,
+				'label' => $label,
+			);
+		}
+		if ( empty( $columns ) ) {
+			return array();
+		}
+
+		$allowed  = array_fill_keys( $sources, true );
+		$cells    = array();
+		$raw_cell = isset( $extras['cells'] ) && is_array( $extras['cells'] ) ? $extras['cells'] : array();
+		foreach ( $raw_cell as $source => $values ) {
+			$source = (string) $source;
+			if ( ! isset( $allowed[ $source ] ) || ! is_array( $values ) ) {
+				continue;
+			}
+			$clean = self::clean_traffic_source_extra_cells( $values, $ids );
+			if ( ! empty( $clean ) ) {
+				$cells[ $source ] = $clean;
+			}
+		}
+
+		$children = array();
+		$raw_kids = isset( $extras['children'] ) && is_array( $extras['children'] ) ? $extras['children'] : array();
+		foreach ( $raw_kids as $source => $lines ) {
+			$source = (string) $source;
+			if ( ! isset( $allowed[ $source ] ) || ! is_array( $lines ) ) {
+				continue;
+			}
+			$kept = array();
+			foreach ( $lines as $line ) {
+				if ( count( $kept ) >= self::TRAFFIC_SOURCE_EXTRA_LINES ) {
+					break;
+				}
+				if ( ! is_array( $line ) || ! isset( $line['label'] ) || ! is_scalar( $line['label'] ) ) {
+					continue;
+				}
+				$label = sanitize_text_field( (string) $line['label'] );
+				if ( '' === $label ) {
+					continue;
+				}
+				$row = array(
+					'label' => $label,
+					'cells' => self::clean_traffic_source_extra_cells( isset( $line['cells'] ) && is_array( $line['cells'] ) ? $line['cells'] : array(), $ids ),
+				);
+				// Informative only: a sub-line count is printed on its own row and
+				// never added to the source row above it.
+				if ( isset( $line['count'] ) && is_numeric( $line['count'] ) ) {
+					// A negative count is nonsense: 0, never its absolute value.
+					$row['count'] = max( 0, (int) $line['count'] );
+				}
+				$kept[] = $row;
+			}
+			if ( ! empty( $kept ) ) {
+				$children[ $source ] = $kept;
+			}
+		}
+
+		return array(
+			'columns'  => $columns,
+			'cells'    => $cells,
+			'children' => $children,
+		);
+	}
+
+	/**
+	 * Clean one cell map of an extras answer (pure).
+	 *
+	 * @since 1.10.0
+	 * @param array $values Column id => value.
+	 * @param array $ids    Declared column ids as keys.
+	 * @return array Column id => text.
+	 */
+	private static function clean_traffic_source_extra_cells( array $values, array $ids ) {
+		$out = array();
+		foreach ( $values as $id => $value ) {
+			$id = sanitize_key( (string) $id );
+			if ( '' === $id || ! isset( $ids[ $id ] ) || ! is_scalar( $value ) ) {
+				continue;
+			}
+			$text = sanitize_text_field( (string) $value );
+			if ( '' !== $text ) {
+				$out[ $id ] = $text;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Classify a session's referrer/UTM values into one of the seven FREE
 	 * dashboard "Traffic Channel" buckets: Direct, Organic Search, AI
 	 * Assistants, Paid Ads, Social Media, Email, Referral.
@@ -16903,19 +17103,27 @@ class Opti_Behavior_Heatmap_Dashboard {
 	 * @param string|null $referrer   Raw session referrer URL.
 	 * @param string|null $utm_source Raw session utm_source value.
 	 * @param string|null $utm_medium Raw session utm_medium value.
+	 * @param string      $entry_url  Landing address of the session.
+	 * @param array|null  $session    OPT-4291: session row for the
+	 *                                `opti_behavior_is_paid_visit_extra` filter.
 	 * @return string One of: 'Direct', 'Organic Search', 'AI Assistants', 'Paid Ads', 'Social Media', 'Email', 'Referral'.
 	 */
-	private function classify_traffic_channel( $referrer, $utm_source, $utm_medium ) {
+	private function classify_traffic_channel( $referrer, $utm_source, $utm_medium, $entry_url = '', $session = null ) {
 		$referrer   = is_string( $referrer ) ? trim( $referrer ) : '';
 		$utm_source = is_string( $utm_source ) ? trim( $utm_source ) : '';
 		$utm_medium = is_string( $utm_medium ) ? trim( $utm_medium ) : '';
 
+		// OPT-4284: the one paid-visit rule, FIRST (an ad click arrives with a
+		// Facebook / Google referrer). utm_source alone never makes a paid visit.
+		if ( opti_behavior_is_paid_visit( $utm_medium, $entry_url, $session ) ) {
+			return 'Paid Ads';
+		}
+
 		list( $search_map, $social_map, $ai_map ) = $this->get_traffic_channel_domain_maps();
 
 		// A link tagged by an AI assistant (utm_source=chatgpt.com…), with or
-		// without a referrer, unless the medium says paid (OPT-1132).
-		if ( in_array( strtolower( $utm_source ), opti_behavior_ai_assistant_utm_sources(), true )
-			&& ! in_array( strtolower( $utm_medium ), array( 'cpc', 'ppc', 'paid', 'paid_search' ), true ) ) {
+		// without a referrer (paid visits are already out above, OPT-1132).
+		if ( in_array( strtolower( $utm_source ), opti_behavior_ai_assistant_utm_sources(), true ) ) {
 			return 'AI Assistants';
 		}
 
@@ -16966,10 +17174,6 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$medium_l = strtolower( $utm_medium );
 		$source_l = strtolower( $utm_source );
 
-		if ( in_array( $medium_l, array( 'cpc', 'ppc', 'paid', 'paid_search' ), true )
-			|| in_array( $source_l, array( 'cpc', 'ppc', 'paid', 'paid_search' ), true ) ) {
-			return 'Paid Ads';
-		}
 		if ( in_array( $medium_l, array( 'email', 'newsletter' ), true )
 			|| in_array( $source_l, array( 'email', 'newsletter' ), true ) ) {
 			return 'Email';
@@ -17717,7 +17921,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 
 			// Check permissions
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_die( esc_html__( 'Insufficient permissions', 'opti-behavior' ) );
+				wp_die( esc_html__( 'Insufficient permissions', 'opti-behavior' ), '', array( 'response' => 403 ) );
 			}
 
 			// Check we're on the settings page
@@ -17726,6 +17930,12 @@ class Opti_Behavior_Heatmap_Dashboard {
 				return;
 			}
 			// phpcs:enable WordPress.Security.NonceVerification.Recommended
+
+			// Dedicated nonce: the link on the Settings screen is signed (OPT-4443).
+			$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : '';
+			if ( ! wp_verify_nonce( $nonce, self::DEBUG_LOG_DOWNLOAD_NONCE ) ) {
+				wp_die( esc_html__( 'Invalid nonce', 'opti-behavior' ), '', array( 'response' => 403 ) );
+			}
 
 			$debug_manager = $this->heatmap->get_debug_manager();
 			$log_file = $debug_manager->get_log_file_path();

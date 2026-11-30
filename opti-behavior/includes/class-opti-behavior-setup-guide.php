@@ -570,7 +570,14 @@ class Opti_Behavior_Setup_Guide {
 			$rows['storage'] = $storage;
 		}
 
-		// 6. Rows added by another edition (Pro: recordings that had to go into
+		// 6. CDN / reverse proxy in front of the site (OPT-3822): listed only
+		// when visitors really collapse on one address and the setting is off.
+		$proxy = class_exists( 'Opti_Behavior_Proxy_Detector' ) ? Opti_Behavior_Proxy_Detector::setup_check_row() : null;
+		if ( null !== $proxy ) {
+			$rows['proxy'] = $proxy;
+		}
+
+		// 7. Rows added by another edition (Pro: recordings that had to go into
 		// the database, OPT-3529). Same shape as the rows above; a malformed row
 		// or a key that would replace a check of Free is dropped.
 		$extra = apply_filters( 'opti_behavior_setup_extra_checks', array() );

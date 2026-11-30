@@ -665,7 +665,7 @@ class Opti_Behavior_Heatmap_Database {
 		$debug_manager = $this->core->get_debug_manager();
 
 		foreach ( $plan as $suffix => $columns ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::full_name( $suffix );
 
 			// Skip tables that do not exist on this install (error tables are only
 			// created when the PRO error-tracking feature has run its setup).
@@ -732,7 +732,7 @@ class Opti_Behavior_Heatmap_Database {
 		$remaining   = false; // becomes true if any table still has NULL rows to fill.
 
 		foreach ( array( 'optibehavior_errors', 'optibehavior_friction', 'optibehavior_performance' ) as $suffix ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::full_name( $suffix );
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.NotPrepared -- Migration: table existence probe.
 			if ( ! Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
@@ -2637,7 +2637,7 @@ class Opti_Behavior_Heatmap_Database {
 			? Opti_Behavior_Background_Budget::deadline( 20 )
 			: time() + 20;
 		foreach ( self::get_redundant_index_map() as $suffix => $pairs ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::full_name( $suffix );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 			$existing = Opti_Behavior_DB::db()->get_col(
 				$wpdb->prepare(
@@ -2752,7 +2752,7 @@ class Opti_Behavior_Heatmap_Database {
 			: time() + 20;
 
 		foreach ( self::get_prefix_index_map() as $suffix => $indexes ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::full_name( $suffix );
 			$db    = Opti_Behavior_DB::db_for( $table );
 			foreach ( $indexes as $index => $spec ) {
 				$column = (string) $spec['column'];
@@ -2876,7 +2876,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * install from a broken one (OPT-3722). Never written on an existing
 	 * install: nothing is ever dropped.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 */
 	const SHARED_TABLES_DEFERRED_OPTION = 'opti_behavior_shared_tables_deferred';
 
@@ -2894,7 +2894,7 @@ class Opti_Behavior_Heatmap_Database {
 	 *   - one of the shared tables already exists (same reason),
 	 *   - Pro is present (it is their only writer).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param bool $tables_preexisted Whether the core tables existed before this setup run.
 	 * @return bool
 	 */
@@ -2924,7 +2924,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * recording-file fallback that runs when no Pro handler is registered, so
 	 * the table can receive rows without Pro (QA-F-SET-083).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return string[]
 	 */
 	public static function get_deferred_table_suffixes() {
@@ -2943,7 +2943,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * write nothing until the feature actually runs were NOT created
 	 * (OPT-3722). Never written on an existing install: nothing is dropped.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 */
 	const FEATURE_TABLES_DEFERRED_OPTION = 'opti_behavior_feature_tables_deferred';
 
@@ -2959,7 +2959,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * `Opti_Behavior_AB_Test_Database::ensure_decision_log_table()`,
 	 * `Opti_Behavior_Heatmap_Database::ensure_feature_table()`).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return string[]
 	 */
 	public static function get_deferred_feature_table_suffixes() {
@@ -2977,7 +2977,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * Same rules as the shared tables: an existing install (or an install
 	 * where one of them already exists) keeps exactly what it has.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param bool $tables_preexisted Whether the core tables existed before this setup run.
 	 * @return bool
 	 */
@@ -2998,7 +2998,7 @@ class Opti_Behavior_Heatmap_Database {
 	/**
 	 * Whether this install deferred its feature tables (fresh install marker).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool
 	 */
 	public static function feature_tables_deferred() {
@@ -3009,7 +3009,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * Does a deferred feature table exist? Cached per request (the answer
 	 * cannot change mid-request unless we create it ourselves, which flushes).
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param string $suffix Table suffix, e.g. `optibehavior_report_logs`.
 	 * @param bool   $flush  Re-read instead of using the cached answer.
 	 * @return bool
@@ -3032,7 +3032,7 @@ class Opti_Behavior_Heatmap_Database {
 	 * its first write. Returns false only when the table is still missing
 	 * (dead-end database), so a caller can skip its write without an SQL error.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param string $suffix Table suffix (only `optibehavior_report_logs` so far).
 	 * @return bool
 	 */
@@ -3107,7 +3107,7 @@ class Opti_Behavior_Heatmap_Database {
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.SchemaChange -- Schema changes required for performance optimization
 		foreach ( $this->get_managed_index_defs() as $index_def ) {
 			list( $table_suffix, $index_name, $columns ) = $index_def;
-			$table = $wpdb->prefix . $table_suffix;
+			$table = Opti_Behavior_DB::full_name( $table_suffix );
 
 			// Guard: skip if the table does not exist (e.g. called before table creation)
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching -- Safety check before ALTER TABLE
@@ -3467,7 +3467,7 @@ class Opti_Behavior_Heatmap_Database {
 
 		while ( $state['table'] < count( $suffixes ) ) {
 			$suffix = $suffixes[ $state['table'] ];
-			$table  = $wpdb->prefix . $suffix;
+			$table  = Opti_Behavior_DB::full_name( $suffix );
 			$cols   = $this->url_privacy_existing_columns( $table, $targets[ $suffix ] );
 			$pk     = empty( $cols ) ? '' : $this->url_privacy_primary_key( $table );
 
@@ -4957,10 +4957,10 @@ class Opti_Behavior_Heatmap_Database {
 	/**
 	 * Create the report logs table (one row per scheduled-report send).
 	 *
-	 * Split out of create_report_schedules_tables() in 1.11.2 so the deferred
+	 * Split out of create_report_schedules_tables() in 1.11.1 so the deferred
 	 * creation (OPT-3722) and the setup run share one definition.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param string $charset_collate Database charset collation.
 	 * @return void
 	 */
@@ -5945,7 +5945,7 @@ class Opti_Behavior_Heatmap_Database {
 		$total_deleted = 0;
 
 		foreach ( $aggregate_tables as $suffix => $date_column ) {
-			$table = $wpdb->prefix . $suffix;
+			$table = Opti_Behavior_DB::full_name( $suffix );
 
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- Table name from $wpdb->prefix.
@@ -6174,7 +6174,7 @@ class Opti_Behavior_Heatmap_Database {
 				$skipping = false;
 			}
 
-			$table = $wpdb->prefix . $table_suffix;
+			$table = Opti_Behavior_DB::full_name( $table_suffix );
 
 			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 			// Check if table exists before trying to delete

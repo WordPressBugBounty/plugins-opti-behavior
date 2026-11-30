@@ -250,7 +250,7 @@ class Opti_Behavior_Shop_Events {
 	 * Whether this install still defers the shop counters table (OPT-3722):
 	 * fresh-install marker, no WooCommerce, and the table is not there yet.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool
 	 */
 	public static function table_deferred() {
@@ -267,7 +267,7 @@ class Opti_Behavior_Shop_Events {
 	/**
 	 * Create the deferred table just before the first write.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool False only when the table is still unusable.
 	 */
 	public static function ensure_table() {

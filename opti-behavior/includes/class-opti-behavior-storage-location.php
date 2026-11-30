@@ -78,6 +78,112 @@ class Opti_Behavior_Storage_Location {
 	}
 
 	/**
+	 * Version of the Pro plugin now active, '' when Pro is not loaded.
+	 *
+	 * @since 1.11.1
+	 * @return string
+	 */
+	public static function pro_version_label() {
+		return defined( 'OptiBehavior_PRO_VERSION' ) ? (string) OptiBehavior_PRO_VERSION : '';
+	}
+
+	/**
+	 * True when the Pro plugin can read data outside the default folder.
+	 *
+	 * Pro before 1.11.1 reads `uploads/opti-behavior-data/` hardcoded: after a
+	 * move its Recordings list finds no file and shows nothing, even though
+	 * every session is still in the database (OPT-3922, real site 17/11).
+	 *
+	 * Decided by CAPABILITY, never by a version number (OPT-3924): both
+	 * editions were renumbered in the past and a hotfix build like `1.11.0.1`
+	 * sorts below `1.11.1`, so a version gate lies. The proof the Pro code
+	 * follows this class is its path resolver `opti_behavior_pro_data_read_path()`
+	 * (Pro `includes/helpers-pro-storage.php`, loaded by
+	 * `opti_behavior_pro_load_data_helpers()` whatever the licence state).
+	 *
+	 * That loader runs in `opti_behavior_pro_init()`, hooked on `init`
+	 * priority 11, so before `init` has finished firing the answer would be
+	 * wrong. In that window this helper refuses to conclude and answers false;
+	 * no caller runs that early, so nothing is blocked and nothing is written.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	public static function pro_can_follow_location() {
+		$pro_version = self::pro_version_label();
+
+		if ( ! did_action( 'init' ) || doing_action( 'init' ) ) {
+			// Too early: the Pro helpers may not be loaded yet.
+			$can = false;
+		} elseif ( '' === $pro_version ) {
+			$can = true; // Free alone owns the folder.
+		} else {
+			$can = function_exists( 'opti_behavior_pro_data_read_path' );
+		}
+
+		/**
+		 * Whether the active Pro plugin can read data outside the default
+		 * folder (OPT-3922).
+		 *
+		 * @since 1.11.1
+		 * @param bool   $can         True when a custom folder is safe.
+		 * @param string $pro_version Version of the active Pro, '' when absent.
+		 */
+		return (bool) apply_filters( 'opti_behavior_pro_can_follow_location', $can, $pro_version );
+	}
+
+	/**
+	 * Why a move away from the default folder is refused, in the owner's words.
+	 *
+	 * The same sentence on the screen, on the server and in WP-CLI (OPT-3924).
+	 *
+	 * @since 1.11.1
+	 * @return string
+	 */
+	public static function pro_block_message() {
+		return __( 'Update Opti-Behavior Pro first, otherwise your recordings will no longer be displayed.', 'opti-behavior' );
+	}
+
+	/**
+	 * True when NEW files are written outside the default folder (the target of
+	 * a move). A move back to the default folder answers false.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	public static function writes_outside_default_dir() {
+		$default = self::default_base_dir();
+		if ( '' === $default ) {
+			return false;
+		}
+
+		return trailingslashit( self::base_dir() ) !== trailingslashit( $default );
+	}
+
+	/**
+	 * True when data (current or previous folder) sits outside the default
+	 * folder, whatever decided it (option, constant, pending migration).
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	public static function is_outside_default_dir() {
+		$default = self::default_base_dir();
+		if ( '' === $default ) {
+			return false;
+		}
+		$default = trailingslashit( $default );
+
+		if ( trailingslashit( self::base_dir() ) !== $default ) {
+			return true;
+		}
+
+		$legacy = self::legacy_base_dir();
+
+		return '' !== $legacy && trailingslashit( $legacy ) !== $default;
+	}
+
+	/**
 	 * The default location, `uploads/opti-behavior-data/`.
 	 *
 	 * On multisite `wp_upload_dir()` is already per-site, so nothing else to do.
@@ -397,6 +503,12 @@ class Opti_Behavior_Storage_Location {
 	public static function save_location( $mode, $path = '', $keep_legacy = true ) {
 		if ( self::is_locked_by_constant() ) {
 			return new WP_Error( 'locked', __( 'The storage folder is set in wp-config.php (OPTI_BEHAVIOR_DATA_DIR) and cannot be changed here.', 'opti-behavior' ) );
+		}
+
+		// OPT-3922: an old Pro would stop finding the recordings. Coming back
+		// to the default folder stays allowed: that is the cure.
+		if ( 'custom' === $mode && ! self::pro_can_follow_location() ) {
+			return new WP_Error( 'pro_too_old', self::pro_block_message() );
 		}
 
 		$previous = self::base_dir();

@@ -540,6 +540,40 @@ class Opti_Behavior_Report_Mailer {
 	const HINT_MAX_CHARS = 140;
 
 	/**
+	 * Longest sentence under an engine block (signal_block()), whole sentences only (OPT-4263).
+	 */
+	const ENGINE_HINT_MAX_CHARS = 420;
+
+	/**
+	 * Whole sentences, in order, while the total fits $max characters (OPT-4263).
+	 * The first sentence is always kept whole; never a "…". Pure.
+	 *
+	 * @param string $text Sentences.
+	 * @param int    $max  Maximum length.
+	 * @return string
+	 */
+	public static function whole_sentences( $text, $max ) {
+		$text = trim( (string) $text );
+		if ( mb_strlen( $text ) <= $max ) {
+			return $text;
+		}
+		// Split after . ! ? followed by a space: "0.70 EUR" stays one piece.
+		$parts = preg_split( '/(?<=[.!?])\s+/u', $text, -1, PREG_SPLIT_NO_EMPTY );
+		if ( ! is_array( $parts ) || empty( $parts ) ) {
+			return $text;
+		}
+		$out = (string) array_shift( $parts );
+		foreach ( $parts as $part ) {
+			if ( mb_strlen( $out . ' ' . $part ) > $max ) {
+				break;
+			}
+			$out .= ' ' . $part;
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Name inside a block sentence, cut like the block tables.
 	 */
 	const HINT_NAME_CHARS = 40;
@@ -574,6 +608,7 @@ class Opti_Behavior_Report_Mailer {
 		$context = is_array( $context ) ? $context : array();
 		$text    = '';
 		$kind    = 'do';
+		$engine  = false;
 
 		switch ( (string) $key ) {
 			case 'kpis':
@@ -722,9 +757,11 @@ class Opti_Behavior_Report_Mailer {
 				break;
 
 			case 'ab_testing':
-				// The engine block (signal_block()): its sentence is built from its figures only.
-				if ( 'ab_testing' === ( $section['id'] ?? '' ) && 'data' === ( $section['state'] ?? '' ) && ! empty( $section['figures'] ) ) {
-					$text = (string) ( $section['sentence'] ?? '' );
+			case 'ads':
+				// The engine block (signal_block()): its sentence is built from its figures only (Ads = Pro block, OPT-4136).
+				if ( $key === ( $section['id'] ?? '' ) &&'data' === ( $section['state'] ?? '' ) && ! empty( $section['figures'] ) ) {
+					$text   = (string) ( $section['sentence'] ?? '' );
+					$engine = true;
 				}
 				break;
 		}
@@ -733,7 +770,10 @@ class Opti_Behavior_Report_Mailer {
 		if ( '' === $text ) {
 			return null;
 		}
-		if ( mb_strlen( $text ) > self::HINT_MAX_CHARS ) {
+		if ( $engine ) {
+			// OPT-4263: engine blocks are never cut in the middle of a sentence.
+			$text = self::whole_sentences( $text, self::ENGINE_HINT_MAX_CHARS );
+		} elseif ( mb_strlen( $text ) > self::HINT_MAX_CHARS ) {
 			$text = mb_substr( $text, 0, self::HINT_MAX_CHARS - 1 ) . '…';
 		}
 

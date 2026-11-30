@@ -313,6 +313,49 @@ class Opti_Behavior_Cleanup_Task_Registry {
 			'run_now'         => 'cron-spawn',
 		);
 
+		// 3b. Cold recording files compressed in the background (OPT-3723).
+		$tasks[] = array(
+			'id'              => 'cold-file-compress',
+			'group'           => 'files',
+			'title'           => __( 'Compress old recording files', 'opti-behavior' ),
+			'description'     => __( 'Recordings of sessions closed more than 24 hours ago are rewritten compressed, in small background batches. Nothing is deleted and replays keep working.', 'opti-behavior' ),
+			'details'         => class_exists( 'Opti_Behavior_Cold_File_Compressor' ) ? Opti_Behavior_Cold_File_Compressor::describe() : array(),
+			'hook'            => 'opti_behavior_cold_file_compress_run',
+			'kind'            => 'recurring',
+			'enabled_cb'      => function () {
+				if ( ! class_exists( 'Opti_Behavior_Cold_File_Compressor' ) ) {
+					return false;
+				}
+				return Opti_Behavior_Cold_File_Compressor::is_enabled();
+			},
+			'last_run_cb'     => function () {
+				if ( ! class_exists( 'Opti_Behavior_Cold_File_Compressor' ) ) {
+					return null;
+				}
+				$state = Opti_Behavior_Cold_File_Compressor::get_state();
+				return ! empty( $state['last_run'] ) ? (string) $state['last_run'] : null;
+			},
+			// The hook is one-off (daily kick + continuations), like db-space-reclaim:
+			// the schedule shown comes from the daily retention pass that kicks it.
+			'frequency_cb'    => function () {
+				return __( 'Every day, in small batches', 'opti-behavior' );
+			},
+			'next_run_note_cb' => function ( $has_event, $enabled ) {
+				unset( $has_event, $enabled );
+				$daily = wp_next_scheduled( 'opti_behavior_heatmap_cron_daily' );
+				if ( ! $daily ) {
+					return '';
+				}
+				return sprintf(
+					/* translators: %s: site-local date/time of the next Daily data retention run. */
+					__( 'Next automatic pass: with Daily data retention on %s.', 'opti-behavior' ),
+					wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $daily )
+				);
+			},
+			'settings_anchor' => '#opti-behavior-file-storage-widget',
+			'run_now'         => 'cron-spawn',
+		);
+
 		// 4. A/B testing raw-data cleanup (rides the master retention window).
 		$tasks[] = array(
 			'id'              => 'ab-cleanup',

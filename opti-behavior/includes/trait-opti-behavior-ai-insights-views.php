@@ -212,6 +212,43 @@ trait Opti_Behavior_AI_Insights_Views_Trait {
 	}
 
 	/**
+	 * Whether at least one page view was ever recorded (OPT-4109).
+	 *
+	 * The How it works hero says "Waiting for your first visitors" only when the
+	 * site has no page view at all; a site with old data but no recent traffic
+	 * must not read as empty. One indexed `SELECT 1 … LIMIT 1` through the DB
+	 * router (separate database + its own prefix supported), no COUNT. A yes is
+	 * kept one hour (data does not disappear between two page loads); a no is
+	 * never cached, so the first visit shows at once.
+	 *
+	 * @return bool
+	 */
+	private function how_it_works_has_any_pageview() {
+		if ( ! class_exists( 'Opti_Behavior_DB' ) ) {
+			return false;
+		}
+		$table = Opti_Behavior_DB::table( 'pageviews' );
+		$key   = 'opti_behavior_hiw_has_pv_' . substr( md5( (string) $table ), 0, 12 );
+		if ( '1' === get_transient( $key ) ) {
+			return true;
+		}
+		$db = Opti_Behavior_DB::db();
+		if ( ! is_object( $db ) ) {
+			return false;
+		}
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Plugin table name from the DB router (never user input); result cached in a transient below.
+		$suppress = $db->suppress_errors( true );
+		$found    = $db->get_var( 'SELECT 1 FROM ' . $table . ' LIMIT 1' );
+		$db->suppress_errors( $suppress );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter
+		if ( null === $found ) {
+			return false;
+		}
+		set_transient( $key, '1', HOUR_IN_SECONDS );
+		return true;
+	}
+
+	/**
 	 * Lucide icon (inline SVG) for a collector.
 	 *
 	 * @param string $id Sensor id.
@@ -378,6 +415,9 @@ trait Opti_Behavior_AI_Insights_Views_Trait {
 				<div>
 					<?php if ( $tracking_ok ) : ?>
 						<span class="ob-hiw-eyebrow"><i aria-hidden="true"></i><?php esc_html_e( 'Tracking is on · your data stays on your server', 'opti-behavior' ); ?></span>
+					<?php elseif ( $this->how_it_works_has_any_pageview() ) : ?>
+						<?php // OPT-4109: data recorded but no recent traffic: no "live" dot, no waiting text. ?>
+						<span class="ob-hiw-eyebrow"><?php esc_html_e( 'Your data stays on your server', 'opti-behavior' ); ?></span>
 					<?php else : ?>
 						<span class="ob-hiw-eyebrow is-waiting"><i aria-hidden="true"></i><?php esc_html_e( 'Waiting for your first visitors · your data stays on your server', 'opti-behavior' ); ?></span>
 					<?php endif; ?>

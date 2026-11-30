@@ -1,9 +1,9 @@
 <?php
 /**
- * Plugin Name: Opti-Behavior – Self-Hosted Heatmaps, Funnels, A/B Testing & Smart Insights
+ * Plugin Name: Opti-Behavior – Heatmaps, Funnels & Shop Analytics for WooCommerce
  * Plugin URI:  https://optiuser.com/
- * Description: Self-hosted heatmaps, funnels, A/B WooCommerce testing, behavior analytics & Smart Insights for WordPress. Own your data and optimize what users do.
- * Version:     1.11.2
+ * Description: Self-hosted heatmaps, funnels and shop analytics for WooCommerce: see where your store loses sales. Visitor data stays on your own server.
+ * Version:     1.11.3
  * Author:      OptiUser
  * Author URI:  https://optiuser.com/
  * License:     GPLv2 or later
@@ -81,7 +81,7 @@ if ( defined( 'OPTI_BEHAVIOR_HEATMAP' ) ) {
 }
 
 // Define plugin constants.
-define( 'OPTI_BEHAVIOR_HEATMAP_VERSION', '1.11.2' );
+define( 'OPTI_BEHAVIOR_HEATMAP_VERSION', '1.11.3' );
 define( 'OPTI_BEHAVIOR_HEATMAP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'OPTI_BEHAVIOR_HEATMAP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR', OPTI_BEHAVIOR_HEATMAP_PLUGIN_DIR . 'includes/' );
@@ -147,8 +147,8 @@ function opti_behavior_capped_seconds_sql( $expr, $kind ) {
  * utm_source values of the Traffic Channel "AI Assistants" (OPT-1132), lower
  * case. ChatGPT adds `utm_source=chatgpt.com` to its links and the browser
  * often sends no referrer: such a visit is an AI assistant visit, with or
- * without a referrer, unless its utm_medium says paid (cpc, ppc, paid,
- * paid_search). THE list, written once: read by the dashboard classifier, the
+ * without a referrer, unless its utm_medium says paid
+ * (opti_behavior_paid_utm_mediums()). THE list, written once: read by the dashboard classifier, the
  * shared filter SQL, the heatmap filter SQL (Free + Pro) and the Pro
  * recordings list. The referrer hosts are in
  * Opti_Behavior_Advanced_Filters_Trait::get_traffic_channel_domain_maps().
@@ -187,7 +187,381 @@ function opti_behavior_ai_assistant_utm_sources() {
 function opti_behavior_ai_assistant_utm_sql( $source_expr = 's.utm_source', $medium_expr = 's.utm_medium' ) {
 	$sources = array_map( 'esc_sql', opti_behavior_ai_assistant_utm_sources() );
 	return '(LOWER(TRIM(COALESCE(' . $source_expr . ", ''))) IN ('" . implode( "','", $sources ) . "')"
-		. ' AND LOWER(TRIM(COALESCE(' . $medium_expr . ", ''))) NOT IN ('cpc','ppc','paid','paid_search'))";
+		. ' AND NOT ' . opti_behavior_paid_medium_sql( $medium_expr ) . ')';
+}
+
+/**
+ * utm_medium / utm_source values that mean "this visit was paid for"
+ * (OPT-4008), lower case. THE list, written once: read by the dashboard
+ * classifier, the shared filter SQL, the heatmap filter SQL and the
+ * "not paid" guard of the AI assistant rule above.
+ *
+ * `paid_social` (and its spellings `paidsocial` / `paid-social`) is what Meta
+ * Ads puts in utm_medium when its automatic tagging is on, so a visit coming
+ * from a Meta ad lands in the Paid Ads channel instead of looking organic.
+ *
+ * @since 1.11.1
+ * @return string[]
+ */
+function opti_behavior_paid_utm_mediums() {
+	return array_merge(
+		array(
+			'cpc',
+			'ppc',
+			'paid',
+			'paid_search',
+		),
+		opti_behavior_paid_social_utm_mediums()
+	);
+}
+
+/**
+ * The paid-social part of that list (OPT-4008), lower case: the spellings
+ * Meta Ads and the other social networks use in utm_medium. Separate because
+ * the Referrers widget names them "Paid Social", not "Paid Search".
+ *
+ * @since 1.11.1
+ * @return string[]
+ */
+function opti_behavior_paid_social_utm_mediums() {
+	return array(
+		'paid_social',
+		'paidsocial',
+		'paid-social',
+	);
+}
+
+/**
+ * The same list as a ready SQL literal list (OPT-4008): `'cpc','ppc',…`.
+ * No "%" inside: safe before and after $wpdb->prepare().
+ *
+ * @since 1.11.1
+ * @return string
+ */
+function opti_behavior_paid_utm_sql_list() {
+	$mediums = array_map( 'esc_sql', opti_behavior_paid_utm_mediums() );
+	return "'" . implode( "','", $mediums ) . "'";
+}
+
+/*
+ * THE paid-visit rule (OPT-4284), written once. Read by every Traffic Channel
+ * screen of the Free (CASE SQL, dashboard classifier, Referrers widget, site
+ * report) and by the Pro (ad visits). A visit is paid when:
+ * (a) its utm_medium, normalized (lower case, spaces / "-" / "_" removed), is
+ *     a paid word (ads, ad, cpc, ppc, cpm, cpv, cpa, display, banner,
+ *     retargeting, remarketing, socialpaid) or STARTS with "paid"
+ *     ("unpaid" does not);
+ * (b) utm_source is never a proof (a free share carries utm_source=fb too);
+ * (c) or, with NO utm_medium, the landing address carries the NAME of an ad
+ *     click id (gclid, gbraid, wbraid, dclid, msclkid, ttclid, twclid,
+ *     li_fat_id, yclid). fbclid / igshid / mc_eid are never a proof: Meta puts
+ *     fbclid on free links too, mc_eid is an e-mail. Only the name is read
+ *     (the stored value is "1" since OPT-3561); nothing new is stored.
+ * The PHP function and its SQL twin give the same answer row by row.
+ */
+
+/**
+ * Normalized utm_medium (OPT-4284): lower case, spaces / "-" / "_" removed.
+ * Same steps as opti_behavior_normalized_medium_sql().
+ *
+ * @since 1.11.3
+ * @param mixed $medium Raw utm_medium.
+ * @return string
+ */
+function opti_behavior_normalize_utm_medium( $medium ) {
+	if ( ! is_scalar( $medium ) ) {
+		return '';
+	}
+	return str_replace( array( ' ', '-', '_' ), '', strtolower( (string) $medium ) );
+}
+
+/**
+ * Paid utm_medium words, normalized (OPT-4284). Anything starting with
+ * "paid" is paid too (see opti_behavior_is_paid_utm_medium()).
+ * Filter `opti_behavior_paid_medium_tokens` adds words (the Pro adds the
+ * mediums its ad connectors declare).
+ *
+ * @since 1.11.3
+ * @return string[] Unique normalized words, [a-z0-9] only.
+ */
+function opti_behavior_paid_medium_tokens() {
+	$tokens = array( 'ads', 'ad', 'cpc', 'ppc', 'cpm', 'cpv', 'cpa', 'display', 'banner', 'retargeting', 'remarketing', 'socialpaid' );
+	if ( function_exists( 'apply_filters' ) ) {
+		/**
+		 * Filters the utm_medium words that mean "paid visit".
+		 *
+		 * @param string[] $tokens Normalized words (lower case, no space / "-" / "_").
+		 */
+		$tokens = apply_filters( 'opti_behavior_paid_medium_tokens', $tokens );
+	}
+	$clean = array();
+	foreach ( (array) $tokens as $token ) {
+		$token = opti_behavior_normalize_utm_medium( $token );
+		if ( '' !== $token && preg_match( '/^[a-z0-9]+$/', $token ) ) {
+			$clean[ $token ] = true;
+		}
+	}
+	return array_keys( $clean );
+}
+
+/**
+ * Whether a utm_medium means "paid" (OPT-4284, rule a).
+ *
+ * @since 1.11.3
+ * @param mixed $medium Raw utm_medium.
+ * @return bool
+ */
+function opti_behavior_is_paid_utm_medium( $medium ) {
+	$token = opti_behavior_normalize_utm_medium( $medium );
+	if ( '' === $token ) {
+		return false;
+	}
+	return 0 === strpos( $token, 'paid' ) || in_array( $token, opti_behavior_paid_medium_tokens(), true );
+}
+
+/**
+ * Ad click id NAMES that prove a paid visit without utm (OPT-4284, rule c).
+ * Never fbclid / igshid / mc_eid, even when a filter adds them.
+ * Filter `opti_behavior_paid_click_id_params` adds or removes names.
+ *
+ * @since 1.11.3
+ * @return string[] Lowercase names, [a-z0-9_] only.
+ */
+function opti_behavior_paid_click_id_params() {
+	$params = array( 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'yclid' );
+	if ( function_exists( 'apply_filters' ) ) {
+		/**
+		 * Filters the ad click id names that mark a visit without utm as paid.
+		 *
+		 * @param string[] $params Lowercase parameter names.
+		 */
+		$params = apply_filters( 'opti_behavior_paid_click_id_params', $params );
+	}
+	$never = array( 'fbclid', 'igshid', 'mc_eid', 'mc_cid' );
+	$clean = array();
+	foreach ( (array) $params as $name ) {
+		if ( ! is_scalar( $name ) ) {
+			continue;
+		}
+		$name = strtolower( trim( (string) $name ) );
+		if ( '' !== $name && preg_match( '/^[a-z0-9_]+$/', $name ) && ! in_array( $name, $never, true ) ) {
+			$clean[ $name ] = true;
+		}
+	}
+	return array_keys( $clean );
+}
+
+/**
+ * Whether a landing address carries the NAME of an ad click id
+ * (`?gclid=` or `&gclid=`). The value is never read.
+ *
+ * @since 1.11.3
+ * @param mixed $entry_url Landing address as stored (path + query or full URL).
+ * @return bool
+ */
+function opti_behavior_url_has_paid_click_id( $entry_url ) {
+	if ( ! is_scalar( $entry_url ) || '' === (string) $entry_url ) {
+		return false;
+	}
+	$url = strtolower( (string) $entry_url );
+	foreach ( opti_behavior_paid_click_id_params() as $name ) {
+		if ( false !== strpos( $url, '?' . $name . '=' ) || false !== strpos( $url, '&' . $name . '=' ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * THE paid-visit rule, PHP side (OPT-4284). utm_source is not an argument on
+ * purpose: it never proves a paid visit, it only names the network.
+ *
+ * @since 1.11.3
+ * @param mixed $utm_medium Raw utm_medium of the session.
+ * @param mixed $entry_url  Landing address of the session.
+ * @param array $session    Optional session row (OPT-4291): passed to the
+ *                          `opti_behavior_is_paid_visit_extra` filter.
+ * @return bool
+ */
+function opti_behavior_is_paid_visit( $utm_medium, $entry_url = '', $session = null ) {
+	if ( opti_behavior_is_paid_utm_medium( $utm_medium ) ) {
+		return true;
+	}
+	if ( '' === opti_behavior_normalize_utm_medium( $utm_medium ) && opti_behavior_url_has_paid_click_id( $entry_url ) ) {
+		return true;
+	}
+	if ( ! is_array( $session ) || ! function_exists( 'apply_filters' ) ) {
+		return false;
+	}
+	/**
+	 * OPT-4291: whether another plugin proves this session row is a paid
+	 * visit (PHP twin of `opti_behavior_paid_visit_extra_sql`). Free alone
+	 * answers false: the rule stays (a) + (b).
+	 *
+	 * @param bool  $paid    False.
+	 * @param array $session Session row (sessions table columns).
+	 */
+	return true === apply_filters( 'opti_behavior_is_paid_visit_extra', false, $session );
+}
+
+/**
+ * Name of a visit ALREADY judged paid by opti_behavior_is_paid_visit() /
+ * opti_behavior_paid_visit_sql() (OPT-4332). It never decides "paid": it only
+ * picks the printed sub-label (ad click id, then the paid medium family); a
+ * visit paid by the extra rule alone (landing page + spend day) = "Paid Ads".
+ *
+ * @since 1.11.3
+ * @param mixed $utm_medium Raw utm_medium of the session.
+ * @param mixed $entry_url  Landing address of the session.
+ * @return string Google Ads | Microsoft Ads | Twitter Ads | TikTok Ads | Paid Social | Paid Search | Paid Ads.
+ */
+function opti_behavior_paid_visit_label( $utm_medium, $entry_url = '' ) {
+	$med_n  = opti_behavior_normalize_utm_medium( $utm_medium );
+	$paid_m = opti_behavior_is_paid_utm_medium( $utm_medium );
+	if ( ( '' === $med_n || $paid_m ) && is_scalar( $entry_url ) && '' !== (string) $entry_url ) {
+		$qs     = (string) wp_parse_url( (string) $entry_url, PHP_URL_QUERY );
+		$params = array();
+		if ( '' !== $qs ) {
+			parse_str( $qs, $params );
+		}
+		$names = array(
+			'gclid'   => 'Google Ads',
+			'msclkid' => 'Microsoft Ads',
+			'twclid'  => 'Twitter Ads',
+			'ttclid'  => 'TikTok Ads',
+		);
+		foreach ( $names as $param => $label ) {
+			if ( ! empty( $params[ $param ] ) && in_array( $param, opti_behavior_paid_click_id_params(), true ) ) {
+				return $label;
+			}
+		}
+	}
+	if ( $paid_m ) {
+		if ( in_array( $med_n, array( 'paidsocial', 'socialpaid' ), true ) ) {
+			return 'Paid Social';
+		}
+		if ( in_array( $med_n, array( 'cpc', 'ppc', 'paid', 'paidsearch' ), true ) ) {
+			return 'Paid Search';
+		}
+	}
+	return 'Paid Ads';
+}
+
+/**
+ * OPT-4332: context of the paid-visit extra rule for a screen period
+ * ({ from, to } as Y-m-d), so the rule reads the spend days of that period.
+ *
+ * @since 1.11.3
+ * @param string $start Range start (Y-m-d or Y-m-d H:i:s).
+ * @param string $end   Range end (Y-m-d or Y-m-d H:i:s).
+ * @return array { from, to } or empty array when a bound is not a date.
+ */
+function opti_behavior_paid_visit_period( $start, $end ) {
+	$from = substr( (string) $start, 0, 10 );
+	$to   = substr( (string) $end, 0, 10 );
+	if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $from ) || ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $to ) ) {
+		return array();
+	}
+	return array(
+		'from' => $from,
+		'to'   => $to,
+	);
+}
+
+/**
+ * OPT-4291: the SQL another plugin adds to the paid-visit rule (filter
+ * `opti_behavior_paid_visit_extra_sql`), '' when none. The fragment is
+ * dropped when it carries a "%" (it is inserted before AND after
+ * $wpdb->prepare()) or unbalanced quotes / parentheses.
+ *
+ * @since 1.11.3
+ * @param string $alias   Sessions table alias (already cleaned).
+ * @param array  $context Caller context.
+ * @return string
+ */
+function opti_behavior_paid_visit_extra_sql( $alias, $context = array() ) {
+	if ( ! function_exists( 'apply_filters' ) ) {
+		return '';
+	}
+	/**
+	 * Filters an extra SQL condition that marks a session as a paid visit.
+	 *
+	 * @param string $sql     '' = nothing to add.
+	 * @param string $alias   Sessions table alias.
+	 * @param array  $context Caller context.
+	 */
+	$sql = apply_filters( 'opti_behavior_paid_visit_extra_sql', '', $alias, is_array( $context ) ? $context : array() );
+	if ( ! is_string( $sql ) ) {
+		return '';
+	}
+	$sql = trim( $sql );
+	if ( '' === $sql || false !== strpos( $sql, '%' ) || false !== strpos( $sql, ';' )
+		|| 0 !== substr_count( $sql, "'" ) % 2 || substr_count( $sql, '(' ) !== substr_count( $sql, ')' ) ) {
+		return '';
+	}
+	return $sql;
+}
+
+/**
+ * SQL twin of opti_behavior_normalize_utm_medium().
+ *
+ * @since 1.11.3
+ * @param string $medium_expr Column expression (trusted, never user input).
+ * @return string
+ */
+function opti_behavior_normalized_medium_sql( $medium_expr = 's.utm_medium' ) {
+	return "REPLACE(REPLACE(REPLACE(LOWER(COALESCE(" . $medium_expr . ", '')), ' ', ''), '-', ''), '_', '')";
+}
+
+/**
+ * SQL twin of opti_behavior_is_paid_utm_medium(). No "%" and no placeholder:
+ * safe before and after $wpdb->prepare().
+ *
+ * @since 1.11.3
+ * @param string $medium_expr Column expression (trusted).
+ * @return string Condition in parentheses.
+ */
+function opti_behavior_paid_medium_sql( $medium_expr = 's.utm_medium' ) {
+	$norm = opti_behavior_normalized_medium_sql( $medium_expr );
+	return '(' . $norm . " <> '' AND (LEFT(" . $norm . ", 4) = 'paid' OR " . $norm . " IN ('" . implode( "','", opti_behavior_paid_medium_tokens() ) . "')))";
+}
+
+/**
+ * THE paid-visit rule, SQL side (OPT-4284): same answer as
+ * opti_behavior_is_paid_visit() row by row. No "%" and no placeholder (the
+ * click id test uses LOCATE), so the fragment is safe inside a query that is
+ * passed to $wpdb->prepare() afterwards, and outside one.
+ *
+ * @since 1.11.3
+ * @param string      $alias       Sessions table alias.
+ * @param string|null $medium_expr utm_medium expression (default `<alias>.utm_medium`).
+ * @param string|null $entry_expr  Landing address expression (default `<alias>.entry_page`).
+ * @param array|false $context     OPT-4291: context of the extra rule
+ *                                 (`opti_behavior_paid_visit_extra_sql`); false
+ *                                 = none. Also none when an expression is given
+ *                                 (the alias may not be the sessions table).
+ * @return string Condition in parentheses.
+ */
+function opti_behavior_paid_visit_sql( $alias = 's', $medium_expr = null, $entry_expr = null, $context = array() ) {
+	$alias       = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $alias );
+	$prefix      = '' !== $alias ? $alias . '.' : '';
+	$extra       = ( false !== $context && null === $medium_expr && null === $entry_expr && '' !== $alias )
+		? opti_behavior_paid_visit_extra_sql( $alias, $context )
+		: '';
+	$medium_expr = null === $medium_expr ? $prefix . 'utm_medium' : $medium_expr;
+	$entry_expr  = null === $entry_expr ? $prefix . 'entry_page' : $entry_expr;
+
+	$clicks = array();
+	$entry  = 'LOWER(COALESCE(' . $entry_expr . ", ''))";
+	foreach ( opti_behavior_paid_click_id_params() as $name ) {
+		$clicks[] = 'LOCATE(\'?' . $name . "=', " . $entry . ') > 0';
+		$clicks[] = 'LOCATE(\'&' . $name . "=', " . $entry . ') > 0';
+	}
+	$click_sql = empty( $clicks ) ? '0 = 1' : implode( ' OR ', $clicks );
+
+	return '(' . opti_behavior_paid_medium_sql( $medium_expr )
+		. ' OR (' . opti_behavior_normalized_medium_sql( $medium_expr ) . " = '' AND (" . $click_sql . '))'
+		. ( '' !== $extra ? ' OR (' . $extra . ')' : '' ) . ')';
 }
 
 /**
@@ -751,6 +1125,17 @@ add_action(
 		// Initialize broadcast banner manager (API-driven in-plugin messages)
 		require_once OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR . 'class-opti-behavior-broadcast.php';
 		Opti_Behavior_Broadcast::init();
+
+		// "Update available" banner on our screens (OPT-4432): reads WordPress's
+		// own update_plugins transient only, no network call. Loaded only if the
+		// file is there (OPT-3314: a half-copied folder must not break the site).
+		$opti_update_notice_file = OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR . 'class-opti-behavior-update-notice.php';
+		if ( file_exists( $opti_update_notice_file ) ) {
+			require_once $opti_update_notice_file;
+		}
+		if ( class_exists( 'Opti_Behavior_Update_Notice' ) ) {
+			Opti_Behavior_Update_Notice::init();
+		}
 
 		// What the API says about the free Pro plan (OPT-3269): display only,
 		// our admin screens only, once every 12 h, nothing sent. Required by

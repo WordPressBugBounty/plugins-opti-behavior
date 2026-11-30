@@ -478,6 +478,18 @@ function opti_behavior_get_settings_tooltips() {
 			'content' => __( 'How often (in milliseconds) to capture mouse position. Lower values give smoother playback but create larger files. Higher values save space but may look choppy.', 'opti-behavior' ),
 			'simple'  => __( 'How smooth the mouse recording looks. Lower = smoother but more data.', 'opti-behavior' ),
 		),
+		'recording_start_mode' => array(
+			'title'   => __( 'When Recording Starts', 'opti-behavior' ),
+			'content' => __( 'With "On first interaction" the recording library is only downloaded when the visitor scrolls, taps or types, so nothing of it runs while the page loads. A visit with no interaction at all is still counted as a page view, but has no replay.', 'opti-behavior' ),
+			'simple'  => __( 'Start recording right away, or only when the visitor does something.', 'opti-behavior' ),
+			'example' => __( 'On first interaction = fastest pages, no replay for visits without any interaction.', 'opti-behavior' ),
+		),
+		'recording_exclude_urls' => array(
+			'title'   => __( 'Pages Never Recorded', 'opti-behavior' ),
+			'content' => __( 'One address per line, without the domain. A folder excludes everything under it, and * works as a wildcard. Those pages are still counted in visits and journeys: only the replay is skipped.', 'opti-behavior' ),
+			'simple'  => __( 'Pages you never want to watch again, like checkout or account pages.', 'opti-behavior' ),
+			'example' => __( '/checkout/ excludes the whole checkout; /account/*/orders matches every order page.', 'opti-behavior' ),
+		),
 		'mask_inputs' => array(
 			'title'   => __( 'Mask All Input Fields', 'opti-behavior' ),
 			'content' => __( 'Replace all text typed in form fields with asterisks (***) in recordings. Protects passwords, emails, and personal information from being captured.', 'opti-behavior' ),

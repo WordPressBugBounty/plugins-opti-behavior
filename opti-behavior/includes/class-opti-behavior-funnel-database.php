@@ -46,7 +46,7 @@ class Opti_Behavior_Funnel_Database {
 		if ( self::DB_VERSION === get_option( self::DB_VERSION_OPTION ) ) {
 			$missing = false;
 			foreach ( array( 'opti_behavior_funnels', 'opti_behavior_funnel_tracking' ) as $suffix ) {
-				$table = $wpdb->prefix . $suffix;
+				$table = Opti_Behavior_DB::full_name( $suffix );
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Schema check during setup only.
 				if ( ! Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
 					$missing = true;

@@ -161,12 +161,19 @@ class Opti_Behavior_Heatmap_Frontend {
 	 * any tracker — and is never cached. No capability check: a sandboxed
 	 * frame sends no login cookie, and a page without its scripts exposes
 	 * nothing the public page does not.
+	 * The flag only acts with a valid signed token (XRAY_PREVIEW_TOKEN_ARG,
+	 * see xray_preview_token()); without it the page is served as usual.
 	 *
 	 * @return void
 	 */
 	public function maybe_strip_scripts_for_xray_preview() {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- GET flag, read-only, no state change.
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- GET flag + HMAC token, read-only, no state change.
 		if ( ! isset( $_GET['opti_xray_preview'] ) || is_admin() ) {
+			return;
+		}
+		$token = isset( $_GET[ self::XRAY_PREVIEW_TOKEN_ARG ] ) ? sanitize_text_field( wp_unslash( $_GET[ self::XRAY_PREVIEW_TOKEN_ARG ] ) ) : '';
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		if ( ! self::xray_preview_token_valid( $token ) ) {
 			return;
 		}
 		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
@@ -174,6 +181,42 @@ class Opti_Behavior_Heatmap_Frontend {
 		}
 		nocache_headers();
 		ob_start( array( __CLASS__, 'strip_scripts_for_xray_preview' ) );
+	}
+
+	/**
+	 * Query arg carrying the signed Page X-Ray thumbnail token.
+	 */
+	const XRAY_PREVIEW_TOKEN_ARG = 'opti_xray_token';
+
+	/**
+	 * Signed token for the Page X-Ray thumbnail render: HMAC of a fixed string
+	 * and a 12 h time slice, keyed on the site salts. Not a WP nonce: the
+	 * thumbnail frame is rendered as a guest (user 0), so a user-bound nonce
+	 * would never verify.
+	 *
+	 * @param int|null $slice Time slice (null = current).
+	 * @return string
+	 */
+	public static function xray_preview_token( $slice = null ) {
+		if ( null === $slice ) {
+			$slice = (int) floor( time() / ( 12 * HOUR_IN_SECONDS ) );
+		}
+		return substr( hash_hmac( 'sha256', 'opti_xray_preview|' . (int) $slice, wp_salt( 'nonce' ) ), 0, 32 );
+	}
+
+	/**
+	 * Whether a thumbnail token matches the current or the previous slice.
+	 *
+	 * @param string $token Token from the request.
+	 * @return bool
+	 */
+	public static function xray_preview_token_valid( $token ) {
+		if ( ! is_string( $token ) || 32 !== strlen( $token ) ) {
+			return false;
+		}
+		$slice = (int) floor( time() / ( 12 * HOUR_IN_SECONDS ) );
+		return hash_equals( self::xray_preview_token( $slice ), $token )
+			|| hash_equals( self::xray_preview_token( $slice - 1 ), $token );
 	}
 
 	/**

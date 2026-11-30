@@ -39,6 +39,16 @@ class Opti_Behavior_DB_Buffer {
 	/** File extension of a journal (one JSON record per line). */
 	const EXT = '.jsonl';
 
+	/**
+	 * Per-site secret part of every journal file name (not autoloaded, never
+	 * shown). The folder is protected by .htaccess / web.config only, which
+	 * nginx ignores: a name made of the date alone could be guessed.
+	 */
+	const SECRET_OPTION = 'opti_behavior_db_buffer_secret';
+
+	/** A journal file name that already carries a secret part. */
+	const SECRET_NAME_PATTERN = '/-[A-Za-z0-9]{32}\.jsonl$/';
+
 	/** Counters shown in Settings (rows, bytes, dropped, failed, times). */
 	const STATE_OPTION = 'opti_behavior_db_buffer_state';
 
@@ -75,6 +85,12 @@ class Opti_Behavior_DB_Buffer {
 
 	/** @var bool Guard: one opportunistic replay per request at most. */
 	private static $tried_this_request = false;
+
+	/** @var string|null In-memory copy of the file name secret. */
+	private static $secret = null;
+
+	/** @var bool Guard: old date-only names renamed once per request at most. */
+	private static $legacy_checked = false;
 
 	/**
 	 * Hooks. Called from the plugin bootstrap, in every context (the front-end
@@ -257,7 +273,9 @@ class Opti_Behavior_DB_Buffer {
 			return false;
 		}
 
-		$file = $dir . self::QUEUE_PREFIX . gmdate( 'YmdH' ) . self::EXT;
+		self::secure_legacy_names( $dir );
+
+		$file = $dir . self::QUEUE_PREFIX . gmdate( 'YmdH' ) . '-' . self::secret() . self::EXT;
 
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Appending to a local journal; WP_Filesystem has no append mode.
 		$written = @file_put_contents( $file, $line . "\n", FILE_APPEND | LOCK_EX );
@@ -330,6 +348,10 @@ class Opti_Behavior_DB_Buffer {
 
 			return $result;
 		}
+
+		// Files left by an older version under a date-only name: renamed even
+		// while the database is still down (the cron keeps running).
+		self::secure_legacy_names( $dir, true );
 
 		if ( ! self::database_ready() ) {
 			self::unlock();
@@ -668,6 +690,116 @@ class Opti_Behavior_DB_Buffer {
 	 * @return string Trailing-slashed path, or ''.
 	 */
 	public static function dir( $create = true ) {
+		return self::resolve_dir( $create );
+	}
+
+	/**
+	 * The per-site secret part of the journal file names: 32 random letters /
+	 * digits, created once, stored in a non-autoloaded option (the options live
+	 * in the WordPress database, which answers while the separate one is down).
+	 *
+	 * @return string
+	 */
+	private static function secret() {
+		if ( is_string( self::$secret ) && '' !== self::$secret ) {
+			return self::$secret;
+		}
+
+		$stored = get_option( self::SECRET_OPTION, '' );
+
+		if ( ! is_string( $stored ) || ! preg_match( '/^[A-Za-z0-9]{32}$/', $stored ) ) {
+			try {
+				$fresh = bin2hex( random_bytes( 16 ) );
+			} catch ( Exception $e ) {
+				$fresh = wp_generate_password( 32, false, false );
+			}
+
+			// add_option() refuses when another request created it first: then
+			// that one wins, so two parallel first writes share one name.
+			if ( ! add_option( self::SECRET_OPTION, $fresh, '', false ) ) {
+				wp_cache_delete( self::SECRET_OPTION, 'options' );
+				$stored = get_option( self::SECRET_OPTION, '' );
+
+				if ( ! is_string( $stored ) || ! preg_match( '/^[A-Za-z0-9]{32}$/', $stored ) ) {
+					update_option( self::SECRET_OPTION, $fresh, false );
+					$stored = $fresh;
+				}
+			} else {
+				$stored = $fresh;
+			}
+		}
+
+		self::$secret = $stored;
+
+		return self::$secret;
+	}
+
+	/**
+	 * Rename the journal files written by an older version under a date-only
+	 * name (queue-YmdH.jsonl / replay-YmdH.jsonl) so they carry the secret too.
+	 * Rows are never lost: rename, or append-then-delete when the target exists.
+	 *
+	 * A visitor write ($with_work = false) only touches queued files; the
+	 * "replay-" files are renamed by the replay itself, under its lock, so a
+	 * file being read is never moved from under it.
+	 *
+	 * @param string $dir       Buffer dir (trailing slash).
+	 * @param bool   $with_work Also rename the replay- files (caller holds the lock).
+	 * @return int Files renamed.
+	 */
+	private static function secure_legacy_names( $dir, $with_work = false ) {
+		if ( ! $with_work ) {
+			if ( self::$legacy_checked ) {
+				return 0;
+			}
+			self::$legacy_checked = true;
+		}
+
+		$files = (array) glob( $dir . self::QUEUE_PREFIX . '*' . self::EXT );
+		if ( $with_work ) {
+			$files = array_merge( $files, (array) glob( $dir . self::WORK_PREFIX . '*' . self::EXT ) );
+		}
+
+		$renamed = 0;
+		foreach ( $files as $file ) {
+			if ( ! is_string( $file ) || ! is_file( $file ) || preg_match( self::SECRET_NAME_PATTERN, basename( $file ) ) ) {
+				continue;
+			}
+
+			$target = $dir . substr( basename( $file ), 0, -strlen( self::EXT ) ) . '-' . self::secret() . self::EXT;
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Local journal rename inside one folder.
+			if ( ! file_exists( $target ) && @rename( $file, $target ) ) {
+				++$renamed;
+				continue;
+			}
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Reading a local journal file.
+			$content = @file_get_contents( $file );
+			if ( ! is_string( $content ) ) {
+				continue;
+			}
+			if ( '' !== $content && "\n" !== substr( $content, -1 ) ) {
+				$content .= "\n";
+			}
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Appending to a local journal; WP_Filesystem has no append mode.
+			$written = '' === $content ? 0 : @file_put_contents( $target, $content, FILE_APPEND | LOCK_EX );
+			if ( strlen( $content ) === $written ) {
+				wp_delete_file( $file );
+				++$renamed;
+			}
+		}
+
+		return $renamed;
+	}
+
+	/**
+	 * The journal folder (see dir()).
+	 *
+	 * @param bool $create Create it when missing.
+	 * @return string Trailing-slashed path, or ''.
+	 */
+	private static function resolve_dir( $create ) {
 		if ( ! class_exists( 'Opti_Behavior_Storage_Location' ) ) {
 			return '';
 		}
@@ -929,5 +1061,7 @@ class Opti_Behavior_DB_Buffer {
 	public static function flush_cache() {
 		self::$state              = null;
 		self::$tried_this_request = false;
+		self::$secret             = null;
+		self::$legacy_checked     = false;
 	}
 }

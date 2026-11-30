@@ -510,15 +510,76 @@ class Opti_Behavior_Heatmap_Debug_Manager {
 		// Ensure directory exists
 		if ( ! file_exists( $base_path ) ) {
 			wp_mkdir_p( $base_path );
-			
-			// Add .htaccess to protect log files
+		}
+
+		// OPT-4319: .htaccess + index.php every time (not only when the folder is
+		// created: an existing folder had none), and an unguessable file name —
+		// nginx ignores .htaccess, so the name is the real protection.
+		if ( is_dir( $base_path ) && wp_is_writable( $base_path ) ) {
 			$htaccess_file = $base_path . '.htaccess';
 			if ( ! file_exists( $htaccess_file ) ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Protection file next to the debug log.
 				file_put_contents( $htaccess_file, "Deny from all\n" );
+			}
+			$index_file = $base_path . 'index.php';
+			if ( ! file_exists( $index_file ) ) {
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Silence-is-golden file next to the debug log.
+				file_put_contents( $index_file, "<?php\n// Silence is golden.\n" );
 			}
 		}
 
-		return $base_path . self::DEFAULT_LOG_FILE;
+		$log_file = $base_path . self::log_file_name();
+
+		// A log written under the old fixed name stays reachable by URL: move it
+		// to the new name once (or drop it when the new one already exists).
+		$legacy = $base_path . self::DEFAULT_LOG_FILE;
+		if ( file_exists( $legacy ) ) {
+			if ( ! file_exists( $log_file ) ) {
+				// Direct filesystem class (no FTP credential prompt on front-end
+				// requests); move() is silent on failure, the delete below covers it.
+				$fs = wp_is_writable( $base_path ) ? self::direct_filesystem() : null;
+				if ( $fs ) {
+					$fs->move( $legacy, $log_file, false );
+				}
+			}
+			if ( file_exists( $legacy ) ) {
+				wp_delete_file( $legacy );
+			}
+		}
+
+		return $log_file;
+	}
+
+	/**
+	 * WP_Filesystem_Direct instance (OPT-4341: replaces a raw rename() that
+	 * Plugin Check flags). Direct on purpose: WP_Filesystem() may pick FTP and
+	 * need credentials on a front-end request.
+	 *
+	 * @return WP_Filesystem_Direct|null Null when the classes cannot be loaded.
+	 */
+	private static function direct_filesystem() {
+		if ( ! class_exists( 'WP_Filesystem_Direct' ) ) {
+			$base   = ABSPATH . 'wp-admin/includes/class-wp-filesystem-base.php';
+			$direct = ABSPATH . 'wp-admin/includes/class-wp-filesystem-direct.php';
+			if ( ! file_exists( $base ) || ! file_exists( $direct ) ) {
+				return null;
+			}
+			require_once $base;
+			require_once $direct;
+		}
+		return new WP_Filesystem_Direct( null );
+	}
+
+	/**
+	 * Name of the debug log (OPT-4319): base name + 16 hex keyed on the site
+	 * salts, stable on one site, impossible to guess from outside. Rotated
+	 * copies keep the prefix, so cleanup_old_logs() still finds them.
+	 *
+	 * @return string File name.
+	 */
+	public static function log_file_name() {
+		$key = function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : ( defined( 'AUTH_KEY' ) ? AUTH_KEY : ABSPATH );
+		return str_replace( '.log', '', self::DEFAULT_LOG_FILE ) . '-' . substr( hash_hmac( 'sha256', 'opti-behavior-debug-log', $key ), 0, 16 ) . '.log';
 	}
 
 	/**

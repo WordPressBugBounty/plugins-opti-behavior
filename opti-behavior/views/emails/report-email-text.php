@@ -422,6 +422,21 @@ if ( $opti_behavior_ab && 'data' === $opti_behavior_ab['state'] && ! empty( $opt
 	echo "\n";
 }
 
+// Ads (Pro block of the report signals engine, OPT-4136): no spend / no visit from ads = no block.
+$opti_behavior_ads = Opti_Behavior_Report_Mailer::signal_block( $report, 'ads' );
+if ( $opti_behavior_ads && 'data' === ( $opti_behavior_ads['state'] ?? '' ) && ! empty( $opti_behavior_ads['figures'] ) ) {
+	echo esc_html( strtoupper( (string) ( $opti_behavior_ads['title'] ?? '' ) ) ) . "\n";
+	echo esc_html( str_repeat( '-', 11 ) ) . "\n\n";
+	foreach ( $opti_behavior_ads['figures'] as $opti_behavior_fig ) {
+		echo '  ' . esc_html( $opti_behavior_fig['label'] ?? '' ) . ': ' . esc_html( $opti_behavior_fig['value'] ?? '' ) . "\n";
+	}
+	echo esc_html( Opti_Behavior_Report_Mailer::hint_text( Opti_Behavior_Report_Mailer::block_hint( 'ads', $opti_behavior_ads, $opti_behavior_hint_ctx ) ) );
+	if ( ! empty( $opti_behavior_ads['url'] ) ) {
+		echo '  ' . esc_url( $opti_behavior_ads['url'] ) . "\n";
+	}
+	echo "\n";
+}
+
 // Shop block (OPT-1735), after A/B Testing (design OPT-1645, QA OPT-1651): numbers of this period, Pro "Money at stake" or the Pro line.
 if ( ! empty( $report['sections']['shop']['totals'] ) && class_exists( 'Opti_Behavior_Shop_Report' ) ) {
 	$opti_behavior_shop = $report['sections']['shop'];

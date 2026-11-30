@@ -3656,9 +3656,10 @@
 				type:    'POST',
 				timeout: 30000,
 				data: {
-					action: 'opti_behavior_proxy_page',
-					nonce:  self.config.nonce,
-					url:    pageUrl
+					action:  'opti_behavior_proxy_page',
+					nonce:   self.config.nonce,
+					url:     pageUrl,
+					page_id: self.pageId
 				},
 				success: function(response) {
 					self.untrackXhr(loadId, request);
@@ -3769,6 +3770,9 @@
 							};
 							waitForPageReady();
 						};
+						// Proxied HTML never runs: same origin kept so the overlay can read the DOM,
+						// scripts / forms / popups / top navigation refused (OPT-4460).
+						iframe.setAttribute('sandbox', 'allow-same-origin');
 						iframe.src = blobUrl;
 					} else {
 						self.debug('error', 'Proxy returned no usable HTML. Rendering heatmap without page background.', response);

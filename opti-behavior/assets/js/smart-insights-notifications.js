@@ -30,7 +30,8 @@
 	function escapeHtml(value) {
 		var div = document.createElement('div');
 		div.textContent = value === null || value === undefined ? '' : String(value);
-		return div.innerHTML;
+		// OPT-4319: also used inside title / aria-label / href attributes -> quotes escaped too.
+		return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 	}
 
 	function getState(data) {

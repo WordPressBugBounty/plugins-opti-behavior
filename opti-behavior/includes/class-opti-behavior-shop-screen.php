@@ -515,7 +515,9 @@ class Opti_Behavior_Shop_Screen {
 			 *                           escaped `li.ob-shop__tile.is-pro`), `column`
 			 *                           (header of the estimate column, '' = none),
 			 *                           `cells` (product id => [ range text, sort number ]),
-			 *                           `payment_html` (escaped payment block).
+			 *                           `payment_html` (escaped payment block),
+			 *                           `extra_html` (escaped extra panels, shown
+			 *                           under the product table).
 			 * @param array      $report Totals, rows, period, from, to, mode.
 			 */
 			$pro = apply_filters( 'opti_behavior_shop_screen_pro', null, $report );
@@ -544,6 +546,9 @@ class Opti_Behavior_Shop_Screen {
 						self::render_tiles( $report, $pro );
 						self::render_add_notes( $report );
 						self::render_table( $report, $pro );
+						if ( null !== $pro && ! empty( $pro['extra_html'] ) ) {
+							echo '<div class="ob-shop__slot" data-slot="pro-extra">' . $pro['extra_html'] . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Escaped by the Pro plugin (filter contract).
+						}
 					}
 					?>
 					<div class="ob-shop__slot" data-slot="payment-errors"><?php

@@ -59,6 +59,15 @@ class Opti_Behavior_Storage_Migration {
 	/** Folders sampled to estimate the total size. */
 	const SAMPLE_DIRS = 20;
 
+	/**
+	 * Seconds an EXACT walk may take (estimate, and a subtree moved in one
+	 * rename). Over that, the sampled figures take over (OPT-3935).
+	 */
+	const EXACT_SECONDS = 2;
+
+	/** Files an exact walk may count before it gives up (OPT-3935). */
+	const EXACT_FILES_MAX = 50000;
+
 	/** Files sampled inside a folder. */
 	const SAMPLE_FILES = 50;
 
@@ -83,6 +92,7 @@ class Opti_Behavior_Storage_Migration {
 			'bytes_est'   => 0,
 			'est_partial' => 0,     // The first estimate ran out of time: figures are a floor.
 			'est_sampled' => 0,     // OPT-3554: the figures come from a sample, not a full walk.
+			'counts_approx' => 0,   // OPT-3935: a subtree was too big to count exactly while moving.
 			'errors'      => 0,
 			'idle_rounds' => 0,
 			'last_error'  => '',
@@ -390,7 +400,7 @@ class Opti_Behavior_Storage_Migration {
 		// already moved. Left as is, the pill froze on "99% done" while the
 		// files and megabytes kept growing in front of the user. The estimate
 		// then follows what is really done, so the percent keeps moving.
-		$about     = ! empty( $state['est_partial'] ) || ! empty( $state['est_sampled'] );
+		$about     = ! empty( $state['est_partial'] ) || ! empty( $state['est_sampled'] ) || ! empty( $state['counts_approx'] );
 		$bytes_est = (int) $state['bytes_est'];
 		$files_est = (int) $state['files_est'];
 		if ( $about ) {
@@ -443,7 +453,10 @@ class Opti_Behavior_Storage_Migration {
 		// OPT-3554: a sampled estimate is an order of magnitude, not a figure —
 		// the screen says so instead of presenting it as exact.
 		$state['est_sampled']   = ! empty( $state['est_sampled'] );
-		$state['est_about']     = $state['est_partial'] || $state['est_sampled'];
+		// OPT-3935: a subtree counted on a sample while it was moved makes the
+		// figures approximate too.
+		$state['counts_approx'] = ! empty( $state['counts_approx'] );
+		$state['est_about']     = $state['est_partial'] || $state['est_sampled'] || $state['counts_approx'];
 		$state['stalled']       = self::looks_stalled();
 
 		return $state;
@@ -677,9 +690,25 @@ class Opti_Behavior_Storage_Migration {
 			if ( @rename( $from, $to ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rename, WordPress.WP.AlternativeFunctions.rename_rename -- Same-volume move of one data file: rename() is atomic, WP_Filesystem is not available in a background batch.
 				++$seen;
 				if ( $is_dir ) {
-					// Counting the files inside would mean walking the tree:
-					// the progress is driven by the estimate instead.
-					$state['files_done'] += 1;
+					// OPT-3935: one rename moves a whole subtree. Counting it as
+					// a single file left `files_done` at 77 for 910 moved files
+					// and `bytes_done` at a tenth of the real size (QA
+					// OPT-3934): the progress bar and the final figures lied.
+					// The subtree is already at its destination, so counting it
+					// there is a bounded walk; a tree too big for the budget
+					// falls back to the sampled figures and says so.
+					$counted = self::count_tree_exact( $to, min( $deadline, microtime( true ) + (float) self::EXACT_SECONDS ), self::EXACT_FILES_MAX );
+					if ( empty( $counted['complete'] ) ) {
+						$sampled          = self::count_dir_sampled( $to );
+						$counted['files'] = max( (int) $counted['files'], (int) $sampled['files'] );
+						$counted['bytes'] = max( (int) $counted['bytes'], (int) $sampled['bytes'] );
+
+						$state['counts_approx'] = 1;
+					}
+
+					$state['files_done'] += max( 1, (int) $counted['files'] );
+					$state['bytes_done'] += (int) $counted['bytes'];
+					$out['bytes']        += (int) $counted['bytes'];
 				} else {
 					$state['files_done'] += 1;
 					$state['bytes_done'] += $size;
@@ -1024,6 +1053,20 @@ class Opti_Behavior_Storage_Migration {
 			return $out;
 		}
 
+		// OPT-3935: try an EXACT walk first. A normal install holds a few
+		// thousand files and is counted in milliseconds, while the sample below
+		// (20 shuffled top folders) gave a different total at every move of the
+		// SAME folder: 581, then 847, then 1 124 files for the real 910 of the
+		// QA data folder (QA OPT-3934). Only a tree too big for the budget
+		// falls back to the sample.
+		$exact = self::count_tree_exact( $dir, min( $stop_at, microtime( true ) + (float) self::EXACT_SECONDS ), self::EXACT_FILES_MAX );
+		if ( ! empty( $exact['complete'] ) ) {
+			$out['files'] = (int) $exact['files'];
+			$out['bytes'] = (int) $exact['bytes'];
+
+			return $out;
+		}
+
 		$top_dirs  = array();
 		$top_files = 0;
 		$top_bytes = 0;
@@ -1169,6 +1212,76 @@ class Opti_Behavior_Storage_Migration {
 		}
 		$out['files'] += $sub_files;
 		$out['bytes'] += $sub_bytes;
+
+		return $out;
+	}
+
+	/**
+	 * Exact files + bytes of a whole tree, bounded in time and in entries
+	 * (OPT-3935).
+	 *
+	 * Used for the first estimate and for a subtree moved by a single
+	 * `rename()`. `complete` is false when the deadline or the entry cap stops
+	 * the walk: the caller then falls back to the sampled figures, which is an
+	 * order of magnitude instead of a count.
+	 *
+	 * @param string $dir     Folder.
+	 * @param float  $stop_at Stop after this timestamp.
+	 * @param int    $limit   Files counted at most.
+	 * @return array {files, bytes, complete}
+	 */
+	private static function count_tree_exact( $dir, $stop_at, $limit ) {
+		$out = array(
+			'files'    => 0,
+			'bytes'    => 0,
+			'complete' => true,
+		);
+
+		$root = trailingslashit( $dir );
+		if ( ! is_dir( $root ) ) {
+			return $out;
+		}
+
+		$stack = array( $root );
+		while ( ! empty( $stack ) ) {
+			$current = array_pop( $stack );
+
+			$handle = @opendir( $current ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_opendir
+			if ( ! $handle ) {
+				continue;
+			}
+
+			while ( false !== ( $entry = readdir( $handle ) ) ) { // phpcs:ignore WordPress.CodeAnalysis.AssignmentInCondition.Found, WordPress.WP.AlternativeFunctions.file_system_operations_readdir
+				if ( '.' === $entry || '..' === $entry ) {
+					continue;
+				}
+				// The protection files of the root are never moved, never counted.
+				if ( $current === $root && in_array( $entry, self::GUARD_FILES, true ) ) {
+					continue;
+				}
+
+				$path = $current . $entry;
+				if ( is_dir( $path ) ) {
+					$stack[] = trailingslashit( $path );
+					continue;
+				}
+
+				++$out['files'];
+				$out['bytes'] += (int) @filesize( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+
+				if ( $out['files'] >= (int) $limit || microtime( true ) >= $stop_at ) {
+					$out['complete'] = false;
+					closedir( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_closedir
+					return $out;
+				}
+			}
+			closedir( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_closedir
+
+			if ( microtime( true ) >= $stop_at ) {
+				$out['complete'] = empty( $stack );
+				return $out;
+			}
+		}
 
 		return $out;
 	}

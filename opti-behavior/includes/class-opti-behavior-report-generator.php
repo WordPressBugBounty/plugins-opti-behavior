@@ -497,7 +497,7 @@ class Opti_Behavior_Report_Generator {
 	 * so a report section that reads one of them is skipped instead of raising
 	 * a database error.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param array $suffixes Table suffixes, e.g. array( 'errors' ).
 	 * @return bool
 	 */

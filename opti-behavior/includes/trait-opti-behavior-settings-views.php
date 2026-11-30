@@ -357,17 +357,21 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                             <span class="tab-label"><?php esc_html_e( 'Scheduled Reports', 'opti-behavior' ); ?></span>
                         </a>
                         <?php
-                        // OPT-3637: the tab only exists when the Pro connector actually wired its
-                        // render action (Pro keeps it behind OPTI_BEHAVIOR_PRO_ADS_META). Pro active
-                        // alone is not enough, otherwise the tab opens on an empty panel.
-                        if ( opti_behavior_pro_active() && has_action( 'opti_behavior_render_ads_meta_settings_tab' ) ) :
+                        // OPT-3637: the Pro panel only exists when the Pro connector actually wired
+                        // its render action (Pro keeps it behind OPTI_BEHAVIOR_PRO_ADS_META). Pro
+                        // active alone is not enough, otherwise the tab opens on an empty panel.
+                        // OPT-3992: without it the tab is still drawn, locked, and opens the one
+                        // Smart Ads Insight (Pro) card — no figure, no query, no network call.
+                        $opti_behavior_ads_tab_open = opti_behavior_pro_active() && has_action( 'opti_behavior_render_ads_meta_settings_tab' );
                         ?>
                         <a href="?page=opti-behavior-settings&settings_tab=ads-meta"
                            class="settings-tab-link <?php echo $active_tab === 'ads-meta' ? 'active' : ''; ?>">
-                            <span class="tab-icon"><i data-lucide="megaphone"></i></span>
-                            <span class="tab-label"><?php esc_html_e( 'Ads (Meta)', 'opti-behavior' ); ?></span>
+                            <span class="tab-icon"><i data-lucide="<?php echo $opti_behavior_ads_tab_open ? 'megaphone' : 'lock'; ?>"></i></span>
+                            <span class="tab-label"><?php esc_html_e( 'Ads', 'opti-behavior' ); ?></span>
+                            <?php if ( ! $opti_behavior_ads_tab_open ) : ?>
+                                <span class="opti-menu-pro-badge"><?php echo esc_html_x( 'PRO', 'badge', 'opti-behavior' ); ?></span>
+                            <?php endif; ?>
                         </a>
-                        <?php endif; ?>
                         <?php if ( opti_behavior_pro_active() ) : ?>
                         <a href="?page=opti-behavior-settings&settings_tab=license"
                            class="settings-tab-link <?php echo $active_tab === 'license' ? 'active' : ''; ?>">
@@ -432,7 +436,8 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                                      */
                                     do_action( 'opti_behavior_render_ads_meta_settings_tab' );
                                 } else {
-                                    $this->render_privacy_gdpr_tab();
+                                    // OPT-3992: used to fall through to the Privacy & GDPR panel.
+                                    $this->render_ads_upgrade_tab();
                                 }
                                 break;
                             case 'traffic-behavior':
@@ -4920,7 +4925,7 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                             <span class="btn-icon"><i data-lucide="eye"></i></span>
                             <?php esc_html_e( 'View Log', 'opti-behavior' ); ?>
                         </button>
-                        <a href="<?php echo esc_url(add_query_arg('opti_behavior_download_log', '1', admin_url('admin.php?page=opti-behavior-settings'))); ?>" class="btn-save">
+                        <a href="<?php echo esc_url( wp_nonce_url( add_query_arg( 'opti_behavior_download_log', '1', admin_url( 'admin.php?page=opti-behavior-settings' ) ), Opti_Behavior_Heatmap_Dashboard::DEBUG_LOG_DOWNLOAD_NONCE ) ); ?>" class="btn-save">
                             <span class="btn-icon"><i data-lucide="download"></i></span>
                             <?php esc_html_e( 'Download Log', 'opti-behavior' ); ?>
                         </a>
@@ -5322,6 +5327,15 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
             $migrating = in_array( $progress['status'], array( 'running', 'paused' ), true );
             $show_move = $migrating || in_array( $progress['status'], array( 'done', 'cancelled', 'error' ), true );
             $custom    = 'custom' === $location['mode'];
+            // OPT-3922: an old Pro reads the default folder only. The choice of
+            // a folder of your own is closed until it is updated; coming back
+            // to the default folder stays open, it is the cure.
+            $pro_blocked = ! Opti_Behavior_Storage_Location::pro_can_follow_location();
+            $no_custom   = $pro_blocked;
+            // Blocked while the data already sits elsewhere: the screen offers
+            // the default folder, so the one button brings the files back.
+            $custom_checked  = $custom && ! $pro_blocked;
+            $default_checked = ! $custom_checked;
             ?>
             <div class="settings-section" id="opti-behavior-storage-location" data-ob-store-panel="folder" data-ob-store-status="<?php echo esc_attr( (string) $progress['status'] ); ?>">
                 <div class="section-header">
@@ -5341,6 +5355,20 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                             <b><?php esc_html_e( 'Decided in wp-config.php', 'opti-behavior' ); ?></b>
                             <?php esc_html_e( 'This folder is set in wp-config.php (OPTI_BEHAVIOR_DATA_DIR), so it cannot be changed here.', 'opti-behavior' ); ?>
                         </p>
+                    </div>
+                <?php endif; ?>
+
+                <?php if ( $pro_blocked ) : ?>
+                    <?php /* Page content, same shape as `.ob-store-locked` above: the
+                       admin-notice classes would be hidden by admin-notices.css. */ ?>
+                    <div class="ob-store-stalled" role="alert">
+                        <i data-lucide="alert-triangle" aria-hidden="true"></i>
+                        <div class="ob-store-stalled__body">
+                            <p>
+                                <?php /* One sentence only (OPT-3924): the same on the screen, on the server and in WP-CLI. */ ?>
+                                <b><?php echo esc_html( Opti_Behavior_Storage_Location::pro_block_message() ); ?></b>
+                            </p>
+                        </div>
                     </div>
                 <?php endif; ?>
 
@@ -5578,16 +5606,16 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                 <form method="post" action="" class="opti-behavior-settings-form">
                     <?php wp_nonce_field( 'opti_behavior_storage_location_settings', 'opti_behavior_storage_location_nonce' ); ?>
                     <div class="ob-store-choices" role="radiogroup" aria-label="<?php esc_attr_e( 'Storage folder', 'opti-behavior' ); ?>">
-                        <label class="ob-store-choice<?php echo $custom ? '' : ' is-selected'; ?><?php echo $locked ? ' is-disabled' : ''; ?>">
-                            <input type="radio" name="opti_behavior_storage_mode" value="default" data-ob-store-mode="folder" <?php checked( false, $custom ); ?> <?php disabled( $locked ); ?> />
+                        <label class="ob-store-choice<?php echo $default_checked ? ' is-selected' : ''; ?><?php echo $locked ? ' is-disabled' : ''; ?>">
+                            <input type="radio" name="opti_behavior_storage_mode" value="default" data-ob-store-mode="folder" <?php checked( true, $default_checked ); ?> <?php disabled( $locked ); ?> />
                             <span>
                                 <span class="ob-store-choice__title"><?php esc_html_e( 'WordPress uploads folder (default)', 'opti-behavior' ); ?></span>
                                 <span class="ob-store-choice__help"><?php esc_html_e( 'Included in your usual backups', 'opti-behavior' ); ?></span>
                             </span>
                             <?php $this->ob_store_tip( __( 'WordPress uploads folder', 'opti-behavior' ), __( 'The usual place: wp-content/uploads. Nothing to set up, and your normal backup already takes these files — but it grows with them.', 'opti-behavior' ) ); ?>
                         </label>
-                        <label class="ob-store-choice<?php echo $custom ? ' is-selected' : ''; ?><?php echo $locked ? ' is-disabled' : ''; ?>">
-                            <input type="radio" name="opti_behavior_storage_mode" value="custom" data-ob-store-mode="folder" <?php checked( true, $custom ); ?> <?php disabled( $locked ); ?> />
+                        <label class="ob-store-choice<?php echo $custom_checked ? ' is-selected' : ''; ?><?php echo ( $locked || $no_custom ) ? ' is-disabled' : ''; ?>"<?php echo $no_custom ? ' aria-disabled="true"' : ''; ?>>
+                            <input type="radio" name="opti_behavior_storage_mode" value="custom" data-ob-store-mode="folder" <?php checked( true, $custom_checked ); ?> <?php disabled( $locked || $no_custom ); ?> <?php echo $no_custom ? 'aria-disabled="true"' : ''; ?> />
                             <span>
                                 <span class="ob-store-choice__title"><?php esc_html_e( 'Custom folder (can be outside WordPress)', 'opti-behavior' ); ?></span>
                                 <span class="ob-store-choice__help"><?php esc_html_e( 'Keeps your site backups small', 'opti-behavior' ); ?></span>
@@ -5596,13 +5624,13 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                         </label>
                     </div>
 
-                    <div class="ob-store-reveal" data-ob-store-reveal="folder" data-ob-store-mode-value="custom" <?php echo $custom ? '' : 'hidden="hidden"'; ?>>
+                    <div class="ob-store-reveal" data-ob-store-reveal="folder" data-ob-store-mode-value="custom" <?php echo $custom_checked ? '' : 'hidden="hidden"'; ?>>
                         <div class="ob-store-field">
                             <label for="opti-behavior-storage-path">
                                 <?php esc_html_e( 'Full path of the folder', 'opti-behavior' ); ?>
                                 <?php $this->ob_store_tip( __( 'Full path of the folder', 'opti-behavior' ), __( 'The complete path on the server, for example /var/opti-behavior-data or C:/data/opti-behavior. Your host can give it to you. PHP must be allowed to write in it.', 'opti-behavior' ) ); ?>
                             </label>
-                            <input type="text" class="is-mono" id="opti-behavior-storage-path" name="opti_behavior_storage_path" value="<?php echo esc_attr( $location['path'] ); ?>" placeholder="/var/opti-behavior-data" <?php disabled( $locked ); ?> />
+                            <input type="text" class="is-mono" id="opti-behavior-storage-path" name="opti_behavior_storage_path" value="<?php echo esc_attr( $location['path'] ); ?>" placeholder="/var/opti-behavior-data" <?php disabled( $locked || $no_custom ); ?> />
                             <p class="ob-store-help"><?php esc_html_e( 'An absolute path PHP can write in, outside your WordPress folder if you want your backups to stay light. Not inside the plugins or WordPress folders.', 'opti-behavior' ); ?></p>
                         </div>
                         <div class="ob-store-field">
@@ -5611,16 +5639,16 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                                 <?php $this->ob_store_tip( __( 'Files already recorded', 'opti-behavior' ), __( 'What happens to the files recorded before this change. New files always go to the chosen folder.', 'opti-behavior' ) ); ?>
                             </label>
                             <div class="ob-store-choices ob-store-choices--compact" role="radiogroup" aria-label="<?php esc_attr_e( 'Files already recorded', 'opti-behavior' ); ?>">
-                                <label class="ob-store-choice is-selected<?php echo $locked ? ' is-disabled' : ''; ?>">
-                                    <input type="radio" name="opti_behavior_storage_existing" value="move" checked="checked" <?php disabled( $locked ); ?> />
+                                <label class="ob-store-choice is-selected<?php echo ( $locked || $no_custom ) ? ' is-disabled' : ''; ?>"<?php echo $no_custom ? ' aria-disabled="true"' : ''; ?>>
+                                    <input type="radio" name="opti_behavior_storage_existing" value="move" checked="checked" <?php disabled( $locked || $no_custom ); ?> <?php echo $no_custom ? 'aria-disabled="true"' : ''; ?> />
                                     <span>
                                         <span class="ob-store-choice__title"><?php esc_html_e( 'Move them to the new folder', 'opti-behavior' ); ?></span>
                                         <span class="ob-store-choice__help"><?php esc_html_e( 'Runs in the background, nothing is lost', 'opti-behavior' ); ?></span>
                                     </span>
                                     <?php $this->ob_store_tip( __( 'Move them', 'opti-behavior' ), __( 'The plugin copies the old files to the new folder in the background, then deletes them from the old one. Your replays stay readable the whole time.', 'opti-behavior' ) ); ?>
                                 </label>
-                                <label class="ob-store-choice<?php echo $locked ? ' is-disabled' : ''; ?>">
-                                    <input type="radio" name="opti_behavior_storage_existing" value="keep" <?php disabled( $locked ); ?> />
+                                <label class="ob-store-choice<?php echo ( $locked || $no_custom ) ? ' is-disabled' : ''; ?>"<?php echo $no_custom ? ' aria-disabled="true"' : ''; ?>>
+                                    <input type="radio" name="opti_behavior_storage_existing" value="keep" <?php disabled( $locked || $no_custom ); ?> <?php echo $no_custom ? 'aria-disabled="true"' : ''; ?> />
                                     <span>
                                         <span class="ob-store-choice__title"><?php esc_html_e( 'Leave them where they are', 'opti-behavior' ); ?></span>
                                         <span class="ob-store-choice__help"><?php esc_html_e( 'The old folder keeps being read', 'opti-behavior' ); ?></span>
@@ -6803,6 +6831,19 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                 return;
             }
 
+            // OPT-3922: a Pro without the path resolver reads the default folder only,
+            // so a custom folder hides every recording. Refused here too, not
+            // just on the screen: a forced POST / AJAX call must change nothing.
+            // phpcs:disable WordPress.Security.NonceVerification.Missing -- Nonce verified by the settings dispatcher before this handler runs.
+            $asked_mode = isset( $_POST['opti_behavior_storage_mode'] ) ? sanitize_text_field( wp_unslash( $_POST['opti_behavior_storage_mode'] ) ) : 'default';
+            // phpcs:enable WordPress.Security.NonceVerification.Missing
+            if ( 'custom' === $asked_mode && ! Opti_Behavior_Storage_Location::pro_can_follow_location() ) {
+                $refused = Opti_Behavior_Storage_Location::pro_block_message();
+                add_settings_error( 'opti_behavior_settings', 'storage_pro_too_old', esc_html( $refused ), 'error' );
+                $this->add_storage_feedback( 'folder', 'error', $refused, __( 'Not saved', 'opti-behavior' ) );
+                return;
+            }
+
             // The speed the move of the existing files will run at (OPT-3578).
             $this->ob_save_background_mode();
 
@@ -6941,6 +6982,16 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
 
             switch ( $action ) {
                 case 'start':
+                    // OPT-3922: never move the files AWAY from the default
+                    // folder while the active Pro can only read that one. A move
+                    // BACK to the default folder is the cure, always allowed.
+                    if ( Opti_Behavior_Storage_Location::writes_outside_default_dir()
+                        && ! Opti_Behavior_Storage_Location::pro_can_follow_location() ) {
+                        $refused = Opti_Behavior_Storage_Location::pro_block_message();
+                        add_settings_error( 'opti_behavior_settings', 'storage_pro_too_old', esc_html( $refused ), 'error' );
+                        $this->add_storage_feedback( 'folder', 'error', $refused, __( 'Not started', 'opti-behavior' ) );
+                        return;
+                    }
                     $result = Opti_Behavior_Storage_Migration::start();
                     if ( is_wp_error( $result ) ) {
                         add_settings_error( 'opti_behavior_settings', 'storage_migration_error', esc_html( $result->get_error_message() ), 'error' );
@@ -7679,6 +7730,42 @@ if ( ! trait_exists( 'opti_behavior_Settings_Views_Trait' ) ) {
                             '<a href="' . esc_url( admin_url( 'admin.php?page=opti-behavior-settings&settings_tab=privacy-gdpr' ) ) . '">' . esc_html__( 'Privacy & GDPR', 'opti-behavior' ) . '</a>'
                         );
                         ?>
+                    </p>
+                </div>
+            </div>
+            <?php
+        }
+
+        /**
+         * Render the Free "Ads (Meta)" settings tab: the one Smart Ads Insight
+         * card of the free plugin.
+         *
+         * Smart Ads Insight is a Pro feature (HX, 2026-11-21): the free plugin
+         * stores nothing about ads and reads nothing. This card is text only —
+         * no figure of this site, no SQL query, no network call — and its button
+         * is the usual Pro trial link.
+         *
+         * @since 1.11.1
+         * @return void
+         */
+        private function render_ads_upgrade_tab() {
+            ?>
+            <div class="opti-behavior-settings-form opti-behavior-upgrade upgrade-card ads-meta-upgrade-content">
+                <div class="settings-section">
+                    <div class="section-header">
+                        <h2 class="section-title">
+                            <span class="section-icon"><i data-lucide="megaphone"></i></span>
+                            <?php esc_html_e( 'Smart Ads Insight (Pro)', 'opti-behavior' ); ?>
+                        </h2>
+                        <p class="section-description">
+                            <?php esc_html_e( 'Connect your Meta Ads account to see what your ads cost and how the visitors they bring behave on your site: time, scroll, forms, leads, downloads and orders.', 'opti-behavior' ); ?>
+                        </p>
+                    </div>
+                    <p class="pro-upgrade-actions">
+                        <a href="<?php echo esc_url( class_exists( 'Opti_Behavior_Trial_Invite' ) ? Opti_Behavior_Trial_Invite::link_url( 'settings-ads-meta' ) : '' ); ?>" class="button button-primary button-large" target="_blank" rel="noopener noreferrer">
+                            <?php esc_html_e( 'Try Pro', 'opti-behavior' ); ?>
+                            <span class="screen-reader-text"><?php esc_html_e( '(opens in a new tab)', 'opti-behavior' ); ?></span>
+                        </a>
                     </p>
                 </div>
             </div>

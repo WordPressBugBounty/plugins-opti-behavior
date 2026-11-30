@@ -70,6 +70,8 @@ class Opti_Behavior_Storage_Health {
 		}
 		self::$initialized = true;
 		add_action( 'admin_notices', array( __CLASS__, 'render_notice' ) );
+		// Priority 11: just under the Pro "version mismatch" banner (OPT-3924).
+		add_action( 'admin_notices', array( __CLASS__, 'render_pro_compat_notice' ), 11 );
 		add_action( 'admin_post_' . self::ACTION_NAME, array( __CLASS__, 'handle_check' ) );
 	}
 
@@ -309,6 +311,84 @@ class Opti_Behavior_Storage_Health {
 				<a class="button" href="<?php echo esc_url( self::support_url() ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Contact support', 'opti-behavior' ); ?><span class="screen-reader-text"> <?php esc_html_e( '(opens in a new tab)', 'opti-behavior' ); ?></span></a>
 			</p>
 		</div>
+		<?php
+	}
+
+	/**
+	 * True when an old Pro cannot read the folder the data now lives in
+	 * (OPT-3922): its Recordings list shows nothing, while every session is
+	 * still in the database.
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	public static function pro_cannot_read_folder() {
+		return ! Opti_Behavior_Storage_Location::pro_can_follow_location()
+			&& Opti_Behavior_Storage_Location::is_outside_default_dir();
+	}
+
+	/**
+	 * Print the "your recordings are hidden" notice (OPT-3922).
+	 *
+	 * The Pro "version mismatch" banner lives in Pro, and an old Pro will
+	 * never gain it, so Free says it. No permanent dismiss: the recordings
+	 * stay hidden as long as Pro is old.
+	 *
+	 * @since 1.11.1
+	 * @return void
+	 */
+	public static function render_pro_compat_notice() {
+		if ( ! current_user_can( 'manage_options' ) || ! self::notice_screen() ) {
+			return;
+		}
+		if ( ! self::pro_cannot_read_folder() ) {
+			return;
+		}
+
+		// Same look as the Pro banner it sits under (OPT-3924): an old Pro can
+		// never print new text, so Free says it with the Pro notice style.
+		if ( function_exists( 'opti_behavior_pro_print_notice_style' ) ) {
+			opti_behavior_pro_print_notice_style();
+		} else {
+			self::print_notice_style();
+		}
+
+		$settings = admin_url( 'admin.php?page=opti-behavior-settings&settings_tab=storage-stats#opti-behavior-storage-location' );
+		?>
+		<?php // opti-behavior-notice: the plugin screens hide every other notice (admin-notices.css + notice-cleanup.js). ?>
+		<div class="notice notice-warning opti-behavior-notice ob-storage-notice" role="alert">
+			<p>
+				<?php echo esc_html( Opti_Behavior_Storage_Location::pro_block_message() ); ?>
+				<a href="<?php echo esc_url( $settings ); ?>"><?php esc_html_e( 'Go back to the default folder (Settings > Storage)', 'opti-behavior' ); ?></a>
+			</p>
+		</div>
+		<?php
+	}
+
+	/**
+	 * The Pro notice style, printed by Free when Pro does not provide it.
+	 *
+	 * Same rules as `opti_behavior_pro_print_notice_style()`: the plugin's
+	 * purple header would make the notice text white on white.
+	 *
+	 * @since 1.11.1
+	 * @return void
+	 */
+	private static function print_notice_style() {
+		static $done = false;
+		if ( $done ) {
+			return;
+		}
+		$done = true;
+		?>
+		<style id="opti-behavior-notice-style">
+			.opti-behavior-notice,
+			.opti-behavior-notice p,
+			.opti-behavior-notice strong { color: #1d2327 !important; }
+			.opti-behavior-notice a { color: #2271b1 !important; }
+			.opti-behavior-notice a:hover,
+			.opti-behavior-notice a:focus { color: #135e96 !important; }
+		</style>
 		<?php
 	}
 

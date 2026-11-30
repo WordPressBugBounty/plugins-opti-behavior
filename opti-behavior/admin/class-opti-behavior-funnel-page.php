@@ -1002,6 +1002,33 @@ class Opti_Behavior_Funnel_Page {
 		$advanced_sql    = $this->build_advanced_filters_sql( $advanced_filters );
 		$advanced_where  = $advanced_sql['where'];   // ' AND (...)' with %s/%d placeholders, or ''.
 		$advanced_params = $advanced_sql['params'];  // Positional params for the placeholders above.
+
+		/**
+		 * Neutral extension point: a host plugin may narrow the funnel to a
+		 * subset of the sessions joined below (alias `s`). It answers an array
+		 * `{ where: fragment with %s/%d placeholders, params: values }`; an
+		 * empty answer (the default) leaves every figure exactly as before.
+		 *
+		 * @param array $scope   Default empty scope.
+		 * @param array $context start / end / alias / funnel_id.
+		 */
+		$extra_scope = apply_filters(
+			'opti_behavior_funnel_session_scope_sql',
+			array( 'where' => '', 'params' => array() ),
+			array(
+				'start'     => $start_date,
+				'end'       => $end_date,
+				'alias'     => 's',
+				'funnel_id' => (int) $funnel_id,
+			)
+		);
+		if ( is_array( $extra_scope ) && ! empty( $extra_scope['where'] ) && is_string( $extra_scope['where'] ) ) {
+			$advanced_where .= ' AND ( ' . $extra_scope['where'] . ' )';
+			if ( ! empty( $extra_scope['params'] ) && is_array( $extra_scope['params'] ) ) {
+				$advanced_params = array_merge( $advanced_params, array_values( $extra_scope['params'] ) );
+			}
+		}
+
 		$has_advanced    = ( '' !== $advanced_where );
 
 		$exclude_spam  = $this->resolve_spam_exclusion_from_request();
@@ -1104,6 +1131,43 @@ class Opti_Behavior_Funnel_Page {
 			$funnel_steps[]   = $step_row;
 			$previous_reached = (int) $completed;
 		}
+
+		/**
+		 * Neutral extension point: a host plugin may add read-only figures to the
+		 * steps of this funnel (extra lines under Completed / Abandoned). It
+		 * answers an array `step_number => [ { label, value, note } ]`; the
+		 * default empty answer adds nothing, so the screen of the free plugin
+		 * alone stays exactly the one it was.
+		 *
+		 * `scope` hands over the PREPARED fragments of the count queries above
+		 * (the device / country / advanced / spam rules of THIS request), so a
+		 * host counting a subset counts it on the same population — never on a
+		 * second, looser rule of its own.
+		 *
+		 * @param array $extras  Default: no extra figure.
+		 * @param array $context funnel_id / start / end / entries / steps / scope.
+		 */
+		$step_extras  = apply_filters(
+			'opti_behavior_funnel_step_extras',
+			array(),
+			array(
+				'funnel_id' => (int) $funnel_id,
+				'start'     => $start_date,
+				'end'       => $end_date,
+				'entries'   => $initial_entries,
+				'steps'     => $funnel_steps,
+				'scope'     => array(
+					'table'  => $table_tracking,
+					'rows'   => 't',
+					'alias'  => 's',
+					'joined' => ( '' !== $filter_join ),
+					'join'   => $filter_join,
+					'where'  => $filter_where . $advanced_where,
+					'params' => $advanced_params,
+				),
+			)
+		);
+		$funnel_steps = self::attach_step_extras( $funnel_steps, $step_extras );
 
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Custom analytics tables; identifiers from $wpdb->prefix and internal allow-lists (never user input), values bound via $wpdb->prepare(); direct real-time query, per-request caching not applicable; schema managed on plugin activation.
 		// Get completed count (sessions that completed all steps).
@@ -1253,6 +1317,52 @@ class Opti_Behavior_Funnel_Page {
 			'abandonment_rate' => $previous_reached > 0 ? round( ( $abandoned / $previous_reached ) * 100, 1 ) : 0,
 			'total_from_prev'  => $previous_reached,
 		);
+	}
+
+	/**
+	 * Put the extra per-step figures a host declared on the step rows (pure).
+	 *
+	 * Every row always carries an `extras` list, empty by default: the client
+	 * prints one line per entry, so no host means no change on the screen. Only
+	 * text is kept (label, value, note) — no HTML, no link, 4 entries at most,
+	 * and a cell without both a label and a value is dropped.
+	 *
+	 * @param array $steps  Step rows of `build_step_row()`.
+	 * @param mixed $extras Host answer: step_number => list of { label, value, note }.
+	 * @return array The same rows, each with an `extras` list.
+	 */
+	public static function attach_step_extras( $steps, $extras ) {
+		$steps  = is_array( $steps ) ? $steps : array();
+		$extras = is_array( $extras ) ? $extras : array();
+
+		foreach ( $steps as $index => $step ) {
+			$number = ( is_array( $step ) && isset( $step['step_number'] ) ) ? (int) $step['step_number'] : 0;
+			$asked  = isset( $extras[ $number ] ) && is_array( $extras[ $number ] ) ? $extras[ $number ] : array();
+			$cells  = array();
+
+			foreach ( $asked as $cell ) {
+				if ( ! is_array( $cell ) ) {
+					continue;
+				}
+				$label = isset( $cell['label'] ) ? trim( wp_strip_all_tags( (string) $cell['label'] ) ) : '';
+				$value = isset( $cell['value'] ) ? trim( wp_strip_all_tags( (string) $cell['value'] ) ) : '';
+				if ( '' === $label || '' === $value ) {
+					continue;
+				}
+				$cells[] = array(
+					'label' => $label,
+					'value' => $value,
+					'note'  => isset( $cell['note'] ) ? trim( wp_strip_all_tags( (string) $cell['note'] ) ) : '',
+				);
+				if ( count( $cells ) >= 4 ) {
+					break;
+				}
+			}
+
+			$steps[ $index ]['extras'] = $cells;
+		}
+
+		return $steps;
 	}
 
 	/**

@@ -551,7 +551,7 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 					{ name: 'countries', widgetId: 'countries-widget', callback: function(data) { if (typeof updateCountries === 'function') updateCountries(data.countries || [], !!data.previous_not_comparable); } },
 					{ name: 'realtime', widgetId: 'realtime-widget', callback: function(data) { if (data.active_visitors && typeof updateRealtimeVisitors === 'function') updateRealtimeVisitors(data.active_visitors); } },
 					{ name: 'top_pages', widgetId: 'top-pages-widget', callback: function(data) { if (typeof updateTopPagesEnhanced === 'function') updateTopPagesEnhanced(data.top_pages || []); } },
-					{ name: 'referrers', widgetId: 'referrers-widget', callback: function(data) { if (typeof updateReferrers === 'function') updateReferrers(data.referrers || [], !!data.previous_not_comparable); } },
+					{ name: 'referrers', widgetId: 'referrers-widget', callback: function(data) { if (typeof updateReferrers === 'function') updateReferrers(data.referrers || [], !!data.previous_not_comparable, data.referrers_extras); } },
 					{ name: 'screen_resolutions', widgetId: 'screen-resolution-widget', callback: function(data) {
 						if (data.screen_resolutions) {
 							window.opti_behaviorData = window.opti_behaviorData || {};
@@ -1334,7 +1334,7 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 		          <td class="os-type-cell">
 		            <span>
 		              <span class="os-color-dot" style="background-color: ${color};"></span>
-		              <span class="os-type-name">${os.os || os.name}</span>
+		              <span class="os-type-name">${escapeHtml(os.os || os.name)}</span>
 		            </span>
 		          </td>
 		          <td class="os-stats-cell">
@@ -5193,7 +5193,7 @@ x = Math.min(x, maxX);
 			})();
 
 			// Update referrers table
-			function updateReferrers(items, notComparable) {
+			function updateReferrers(items, notComparable, extras) {
 				const tbody = document.getElementById('referrers-table-body');
 				if (!tbody) return;
 
@@ -5248,6 +5248,34 @@ x = Math.min(x, maxX);
 
 				// Get total count for percentage calculation
 				const totalCount = items.reduce((sum, item) => sum + (item.count || 0), 0);
+
+				// Extra columns / sub-lines declared by another plugin (OPT-4008
+				// lot D 4.c). Nothing declared = the two-cell table of before.
+				const extraColumns = (extras && Array.isArray(extras.columns)) ? extras.columns.slice(0, 2) : [];
+				const extraCells = (extras && extras.cells && typeof extras.cells === 'object') ? extras.cells : {};
+				const extraChildren = (extras && extras.children && typeof extras.children === 'object') ? extras.children : {};
+
+				// A missing value is a dash, never a computed 0.
+				function extraCellsHTML(map) {
+					return extraColumns.map(function (col) {
+						const value = (map && typeof map === 'object' && typeof map[col.id] === 'string' && map[col.id] !== '') ? map[col.id] : '–';
+						return '<td class="referrer-extra-cell">' + escapeHtml(value) + '</td>';
+					}).join('');
+				}
+
+				const referrersTable = tbody.closest ? tbody.closest('.referrers-table') : null;
+				if (referrersTable) {
+					referrersTable.classList.toggle('referrers-table--extras', extraColumns.length > 0);
+				}
+
+				if (extraColumns.length) {
+					const headRow = document.createElement('tr');
+					headRow.className = 'referrer-extra-head';
+					headRow.innerHTML = '<td></td><td></td>' + extraColumns.map(function (col) {
+						return '<td class="referrer-extra-cell referrer-extra-col-label">' + escapeHtml(col.label || '') + '</td>';
+					}).join('');
+					tbody.appendChild(headRow);
+				}
 
 				// Helper function to get referrer icon SVG with real multi-color branding
 				function getReferrerIconSVG(referrer) {
@@ -5475,8 +5503,27 @@ x = Math.min(x, maxX);
 								${trendHTML}
 							</span>
 						</td>
+						${extraCellsHTML(extraCells[item.source])}
 					`;
 					tbody.appendChild(row);
+
+					// Sub-lines of this source (OPT-4008 lot D 4.c): their own
+					// figures, never added to the row above.
+					const subLines = extraChildren[item.source];
+					if (Array.isArray(subLines)) {
+						subLines.forEach(function (line) {
+							if (!line || typeof line !== 'object') { return; }
+							const subCount = (typeof line.count === 'number') ? String(line.count) : '–';
+							const subRow = document.createElement('tr');
+							subRow.className = 'ob-metric-row referrer-extra-sub';
+							subRow.innerHTML = '<td class="referrer-name-cell"><span class="ob-metric-main">'
+								+ '<span class="referrer-name ob-metric-label" title="' + escapeHtml(line.label || '') + '">' + escapeHtml(line.label || '') + '</span>'
+								+ '</span></td>'
+								+ '<td class="referrer-visitors-cell"><span class="ob-metric-values"><span class="visitor-count">' + escapeHtml(subCount) + '</span></span></td>'
+								+ extraCellsHTML(line.cells);
+							tbody.appendChild(subRow);
+						});
+					}
 				});
 					applyReferrerFavicons(tbody);
 

@@ -580,6 +580,53 @@ a.ob-site-report-link:focus {
     flex-shrink: 0;
 }
 
+/* Smart Ads Insight (Pro) presentation card: text only, indigo accent, no data. */
+.dashboard-widget.ads-pro-teaser {
+    min-height: 0;
+    background: #eef2ff;
+    border-color: #c7d2fe;
+    border-left: 4px solid #4f46e5;
+}
+.ads-pro-teaser .widget-header {
+    border-bottom-color: #c7d2fe;
+}
+.ads-pro-teaser .widget-icon {
+    color: #4f46e5;
+}
+.ads-pro-teaser .widget-content {
+    min-height: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+}
+.ads-pro-teaser__text {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: #1f2937;
+}
+.ads-pro-teaser .ads-pro-teaser__link {
+    display: inline-block;
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    color: #fff;
+    background: #4f46e5;
+    border-radius: 6px;
+    text-decoration: none;
+    white-space: normal;
+}
+.ads-pro-teaser .ads-pro-teaser__link:hover {
+    background: #4338ca;
+    color: #fff;
+}
+.ads-pro-teaser .ads-pro-teaser__link:focus-visible {
+    color: #fff;
+    outline: 2px solid #111827;
+    outline-offset: 2px;
+}
+
 .widget-content {
     padding: 20px 24px;
     flex: 1 1 auto;
@@ -1105,6 +1152,50 @@ a.ob-site-report-link:focus {
 
     .referrers-table .optibehavior-empty-state {
         min-height: 200px;
+    }
+
+    /* Extra columns / sub-lines declared by another plugin (OPT-4008 lot D 4.c).
+       Without them the table keeps its two columns and these rules never apply. */
+    .referrers-table--extras .referrer-name-cell {
+        width: 34%;
+    }
+
+    .referrers-table--extras .referrer-visitors-cell {
+        width: 30%;
+        padding-right: 8px;
+    }
+
+    .referrer-extra-cell {
+        width: 18%;
+        text-align: right;
+        white-space: nowrap;
+        font-size: 12px;
+        color: #374151;
+    }
+
+    .referrer-extra-col-label {
+        color: #6b7280;
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+    .referrers-table .referrer-extra-head td {
+        padding-top: 2px;
+        padding-bottom: 2px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .referrers-table .referrer-extra-head:hover {
+        background-color: transparent;
+    }
+
+    .referrers-table .referrer-extra-sub .referrer-name-cell {
+        padding-left: 28px;
+    }
+
+    .referrers-table .referrer-extra-sub .referrer-name {
+        color: #6b7280;
+        font-size: 12px;
     }
 
     /* ============================================

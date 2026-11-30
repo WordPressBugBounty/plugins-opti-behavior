@@ -27,6 +27,20 @@ class Opti_Behavior_Smart_Insights_Page {
 	const XRAY_TAB = 'pages';
 
 	/**
+	 * This host can carry tabs declared by another plugin (OPT-4025): the
+	 * filter `opti_behavior_smart_insights_tabs` and the action
+	 * `opti_behavior_smart_insights_tab_content` exist. Pro tests this marker
+	 * instead of a version number (a version gate cannot be trusted here, see
+	 * the Pro map "Version gates").
+	 */
+	const EXTRA_TABS = true;
+
+	/**
+	 * `tab` values this host owns; a declared tab can never take them.
+	 */
+	const RESERVED_TABS = array( 'insights', self::XRAY_TAB );
+
+	/**
 	 * Heatmap core instance.
 	 *
 	 * @var Opti_Behavior_Heatmap_Core|null
@@ -88,7 +102,16 @@ class Opti_Behavior_Smart_Insights_Page {
 			$this->render_pages_tab( $view_args, $tooltips );
 			return;
 		}
-		$view = self::XRAY_TAB === $tab ? self::XRAY_TAB : 'insights';
+		// A tab declared by another plugin (OPT-4025) is a view of this screen;
+		// an unknown `tab` falls back to the Insights view, as before.
+		$extra_tabs = self::extra_tabs();
+		if ( self::XRAY_TAB === $tab ) {
+			$view = self::XRAY_TAB;
+		} elseif ( '' !== $tab && isset( $extra_tabs[ $tab ] ) ) {
+			$view = $tab;
+		} else {
+			$view = 'insights';
+		}
 		?>
 		<div class="wrap opti-behavior-dashboard-page ob-smart-insights-center-page">
 			<section
@@ -368,8 +391,8 @@ class Opti_Behavior_Smart_Insights_Page {
 						 */
 						do_action( 'opti_behavior_smart_insights_after_tabs', $view_args, $has_pro );
 					} catch ( Throwable $e ) {
-						// A faulty extension never costs the Insights view.
-						unset( $e );
+						// A faulty extension never costs the Insights view (logged under WP_DEBUG, OPT-4117).
+						self::log_extension_error( $e, 'after_tabs' );
 					}
 					?>
 
@@ -394,6 +417,16 @@ class Opti_Behavior_Smart_Insights_Page {
 							</div>
 						<?php endif; ?>
 					</div>
+					<?php if ( isset( $extra_tabs[ $view ] ) ) : ?>
+						<?php // Tab of another plugin (OPT-4025): only the open one is printed, so a click on its pill is a plain page load, never an empty client-side swap. ?>
+						<div class="ob-si-view" data-ob-si-view="<?php echo esc_attr( $view ); ?>" data-ob-si-loaded="1">
+							<?php
+							// OPT-4117: the body is buffered, so a tab that throws or prints
+							// nothing shows an explicit state instead of a blank area.
+							echo self::render_extra_tab_body( $view, $view_args ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Extension output (escaped by the extension) or the escaped fallback.
+							?>
+						</div>
+					<?php endif; ?>
 					</div>
 				</div>
 			</section>
@@ -554,6 +587,171 @@ class Opti_Behavior_Smart_Insights_Page {
 	}
 
 	/**
+	 * Admin URL of a tab of this screen (OPT-4025). The host owns the address
+	 * so an extension never builds `page=…&tab=…` by hand.
+	 *
+	 * @param string $id   Tab id ('insights', 'pages', or a declared one).
+	 * @param array  $args Extra query args to carry (period, exclude_spam, own state…).
+	 * @return string
+	 */
+	public static function tab_url( $id, $args = array() ) {
+		$id   = sanitize_key( (string) $id );
+		$base = array( 'page' => 'opti-behavior-smart-insights' );
+		if ( '' !== $id && 'insights' !== $id ) {
+			$base['tab'] = $id;
+		}
+		$args = is_array( $args ) ? $args : array();
+		// Scalars only: an array would come back as `arg[0]=…` nobody reads.
+		$args = array_filter(
+			$args,
+			static function ( $value ) {
+				return is_scalar( $value ) || is_bool( $value );
+			}
+		);
+		$args = array_map(
+			static function ( $value ) {
+				if ( is_bool( $value ) ) {
+					return $value ? '1' : '0';
+				}
+				return (string) $value;
+			},
+			$args
+		);
+		unset( $args['page'], $args['tab'] );
+
+		return add_query_arg( $base + $args, admin_url( 'admin.php' ) );
+	}
+
+	/**
+	 * Tabs declared by another plugin for this screen (OPT-4025).
+	 *
+	 * An extension answers `array( '<id>' => array( 'label' => …, 'badge' =>
+	 * 'pro', 'help' => <escaped HTML> ) )` (a plain string is taken as the
+	 * label). The reserved ids are never given away, an unnamed or badly keyed
+	 * entry is dropped, and a faulty extension never costs the screen.
+	 *
+	 * @return array id => { label, badge, help }, in the order declared.
+	 */
+	/**
+	 * Body of a tab declared by another plugin (OPT-4117).
+	 *
+	 * Runs `opti_behavior_smart_insights_tab_content` inside an output buffer.
+	 * An exception, or an action that prints nothing, gives an explicit
+	 * "could not be displayed" state with a Reload link, never a blank area.
+	 *
+	 * @param string $view      Tab id.
+	 * @param array  $view_args `period`, `start_date`, `end_date`, `exclude_spam`.
+	 * @return string HTML.
+	 */
+	public static function render_extra_tab_body( $view, $view_args ) {
+		$level  = ob_get_level();
+		$failed = false;
+		ob_start();
+		try {
+			/**
+			 * Print the body of a tab declared through
+			 * `opti_behavior_smart_insights_tabs`.
+			 *
+			 * @param string $tab_id    Tab id being rendered.
+			 * @param array  $view_args `period`, `start_date`, `end_date`, `exclude_spam`.
+			 */
+			do_action( 'opti_behavior_smart_insights_tab_content', $view, $view_args );
+		} catch ( Throwable $e ) {
+			// A faulty extension never costs the screen.
+			$failed = true;
+			self::log_extension_error( $e, 'tab_content:' . sanitize_key( (string) $view ) );
+		}
+		// Close any buffer the extension left open, then ours.
+		while ( ob_get_level() > $level + 1 ) {
+			ob_end_clean();
+		}
+		$html = ob_get_level() > $level ? (string) ob_get_clean() : '';
+		if ( ! $failed && '' !== trim( $html ) ) {
+			return $html;
+		}
+		$args = is_array( $view_args ) ? $view_args : array();
+		return '<div class="ob-si-tab-fallback" role="status">'
+			. '<p>' . esc_html__( 'This tab could not be displayed.', 'opti-behavior' ) . '</p>'
+			. '<p><a class="button" href="' . esc_url( self::tab_url( (string) $view, $args ) ) . '">' . esc_html__( 'Reload', 'opti-behavior' ) . '</a></p>'
+			. '</div>';
+	}
+
+	/**
+	 * One log line for an exception caught around an extension hook (OPT-4117).
+	 *
+	 * Only under WP_DEBUG (or OPTI_BEHAVIOR_DEBUG). The line carries the class,
+	 * the message cut to 200 characters with tokens, ad account ids, e-mails,
+	 * URLs and quoted SQL values masked, the file name:line and the hook id.
+	 * Never the trace (its arguments can hold anything).
+	 *
+	 * @param Throwable $e     Caught exception.
+	 * @param string    $where Hook / tab id.
+	 * @return string The line written ('' when logging is off).
+	 */
+	public static function log_extension_error( $e, $where ) {
+		$debug = ( defined( 'WP_DEBUG' ) && WP_DEBUG ) || ( defined( 'OPTI_BEHAVIOR_DEBUG' ) && OPTI_BEHAVIOR_DEBUG );
+		if ( ! $debug || ! ( $e instanceof Throwable ) ) {
+			return '';
+		}
+		$message = (string) $e->getMessage();
+		$message = preg_replace( '/access_token\S*/i', '[token]', $message );
+		$message = preg_replace( '/\bact_\w+/i', '[account]', $message );
+		$message = preg_replace( '/[^\s@\'"]+@[^\s@\'"]+\.[a-z]{2,}/i', '[email]', $message );
+		$message = preg_replace( '#\b[a-z][a-z0-9+.\-]*://\S+#i', '[url]', $message );
+		$message = preg_replace( '/\'[^\']*\'|"[^"]*"/', '?', $message );
+		$message = preg_replace( '/\s+/', ' ', (string) $message );
+		if ( strlen( $message ) > 200 ) {
+			$message = substr( $message, 0, 200 ) . '…';
+		}
+		$line = sprintf(
+			'Opti-Behavior Smart Insights: %s in extension hook %s: %s (%s:%d)',
+			get_class( $e ),
+			sanitize_key( str_replace( ':', '_', (string) $where ) ),
+			$message,
+			basename( (string) $e->getFile() ),
+			(int) $e->getLine()
+		);
+		error_log( $line ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Debug only, one line, no trace.
+		return $line;
+	}
+
+	public static function extra_tabs() {
+		// Not memoized on purpose: the filter answer stays the truth of the
+		// moment (a test, or an extension that loses its access mid-request).
+		$declared = array();
+		try {
+			/**
+			 * Declare one more tab on the Smart Insights screen.
+			 *
+			 * @param array $tabs id => { label, badge, help }.
+			 */
+			$declared = apply_filters( 'opti_behavior_smart_insights_tabs', array() );
+		} catch ( Throwable $e ) {
+			self::log_extension_error( $e, 'tabs' );
+			$declared = array();
+		}
+		$clean = array();
+		foreach ( (array) $declared as $id => $tab ) {
+			$id = sanitize_key( (string) $id );
+			if ( '' === $id || in_array( $id, self::RESERVED_TABS, true ) || isset( $clean[ $id ] ) ) {
+				continue;
+			}
+			$tab   = is_array( $tab ) ? $tab : array( 'label' => $tab );
+			$label = isset( $tab['label'] ) && is_scalar( $tab['label'] ) ? trim( (string) $tab['label'] ) : '';
+			if ( '' === $label ) {
+				continue;
+			}
+			$clean[ $id ] = array(
+				'label' => $label,
+				'badge' => isset( $tab['badge'] ) && is_scalar( $tab['badge'] ) ? (string) $tab['badge'] : '',
+				// Help is printed as is: the extension escapes it (opti_behavior_tooltip()).
+				'help'  => isset( $tab['help'] ) && is_scalar( $tab['help'] ) ? (string) $tab['help'] : '',
+			);
+		}
+		return $clean;
+	}
+
+	/**
 	 * Help mark of a section, from the section tooltips.
 	 *
 	 * @param string $key Key of opti_behavior_get_smart_insights_section_tooltips().
@@ -608,6 +806,13 @@ class Opti_Behavior_Smart_Insights_Page {
 			'insights'     => array( __( 'Behavior opportunities', 'opti-behavior' ), add_query_arg( $keep, $base ) ),
 			self::XRAY_TAB => array( __( 'Page X-Ray', 'opti-behavior' ), add_query_arg( $keep + array( 'tab' => self::XRAY_TAB ), $base ) ),
 		);
+		// Tabs declared by another plugin come after the two of the host, in the
+		// order declared (OPT-4025). With nothing hooked the bar is byte for byte
+		// the one of before.
+		$extra = self::extra_tabs();
+		foreach ( $extra as $extra_id => $extra_tab ) {
+			$tabs[ $extra_id ] = array( $extra_tab['label'], self::tab_url( $extra_id, $keep ) );
+		}
 		?>
 		<nav class="ob-si-tabs" role="tablist" aria-label="<?php esc_attr_e( 'Smart Insights views', 'opti-behavior' ); ?>">
 			<?php foreach ( $tabs as $id => $tab ) : ?>
@@ -625,9 +830,18 @@ class Opti_Behavior_Smart_Insights_Page {
 					$classes .= ' is-locked';
 				}
 				// The tooltip is a sibling of the link (never inside it), drawn inside the pill.
-				$tab_help = 'insights' === $id ? $help : '';
-				if ( '' === $tab_help ) {
-					$tab_help = self::tab_help( $id );
+				$extra_badge = isset( $extra[ $id ] ) ? $extra[ $id ]['badge'] : '';
+				if ( '' !== $extra_badge ) {
+					$classes .= ' has-badge';
+				}
+				if ( isset( $extra[ $id ] ) ) {
+					// A declared tab brings its own help mark, never the one of the list.
+					$tab_help = $extra[ $id ]['help'];
+				} else {
+					$tab_help = 'insights' === $id ? $help : '';
+					if ( '' === $tab_help ) {
+						$tab_help = self::tab_help( $id );
+					}
 				}
 				$with_help = '' !== $tab_help;
 				if ( $with_help ) {
@@ -642,6 +856,10 @@ class Opti_Behavior_Smart_Insights_Page {
 					<?php echo esc_html( $tab[0] ); ?>
 					<?php if ( self::XRAY_TAB === $id && ! $open ) : ?>
 						<span class="opti-menu-pro-badge" aria-label="<?php esc_attr_e( 'Pro only', 'opti-behavior' ); ?>">PRO</span>
+					<?php elseif ( 'pro' === $extra_badge ) : ?>
+						<span class="opti-menu-pro-badge" aria-label="<?php esc_attr_e( 'Pro feature', 'opti-behavior' ); ?>">PRO</span>
+					<?php elseif ( '' !== $extra_badge ) : ?>
+						<span class="ob-si-tabs__badge"><?php echo esc_html( $extra_badge ); ?></span>
 					<?php endif; ?>
 				</a>
 				<?php if ( $with_help ) : ?>

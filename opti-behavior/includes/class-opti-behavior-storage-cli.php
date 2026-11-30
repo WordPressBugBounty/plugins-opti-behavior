@@ -69,6 +69,12 @@ class Opti_Behavior_Storage_CLI {
 				return;
 
 			case 'resume':
+				// OPT-3924: never resume a move AWAY from the default folder
+				// while the active Pro cannot read another one.
+				if ( Opti_Behavior_Storage_Location::writes_outside_default_dir()
+					&& ! Opti_Behavior_Storage_Location::pro_can_follow_location() ) {
+					WP_CLI::error( Opti_Behavior_Storage_Location::pro_block_message() );
+				}
 				$resumed = Opti_Behavior_Storage_Migration::resume();
 				if ( is_wp_error( $resumed ) ) {
 					WP_CLI::error( $resumed->get_error_message() );
@@ -100,6 +106,14 @@ class Opti_Behavior_Storage_CLI {
 		$batch = isset( $assoc_args['batch'] ) ? max( 2, (int) $assoc_args['batch'] ) : Opti_Behavior_Storage_Migration::BATCH_SECONDS;
 		$limit = isset( $assoc_args['max-minutes'] ) ? max( 1, (int) $assoc_args['max-minutes'] ) : 0;
 		$until = $limit > 0 ? time() + ( $limit * 60 ) : 0;
+
+		// OPT-3922: same refusal as the Settings screen. A Pro without the
+		// path resolver reads the default folder only, so moving the files
+		// away would hide every recording. Moving them BACK stays allowed.
+		if ( Opti_Behavior_Storage_Location::writes_outside_default_dir()
+			&& ! Opti_Behavior_Storage_Location::pro_can_follow_location() ) {
+			WP_CLI::error( Opti_Behavior_Storage_Location::pro_block_message() );
+		}
 
 		$state = Opti_Behavior_Storage_Migration::state();
 

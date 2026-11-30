@@ -138,7 +138,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 * (OPT-3700). A retention purge of 42 turns used to leave only 8 lines to
 	 * every other task; a type that is alone still fills CLEANUP_LOG_LIMIT.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @var int
 	 */
 	const CLEANUP_LOG_TYPE_LIMIT = 20;
@@ -833,7 +833,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 				continue;
 			}
 
-			$table = esc_sql( $wpdb->prefix . $table_suffix );
+			$table = esc_sql( $this->full_table( $table_suffix ) );
 			$count = Opti_Behavior_DB::db()->get_var( "SELECT COUNT(*) FROM " . $table . " WHERE " . esc_sql( $column ) . " IN (" . $session_sql . ")" );
 			$rows_by_table[ $table_suffix ] = absint( $count );
 		}
@@ -1388,7 +1388,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 				continue;
 			}
 
-			$table   = esc_sql( $wpdb->prefix . $suffix );
+			$table   = esc_sql( $this->full_table( $suffix ) );
 			$column  = esc_sql( $rule['column'] );
 			$cutoff  = wp_date( 'Y-m-d H:i:s', time() - ( $rule['days'] * DAY_IN_SECONDS ) );
 			$deleted = 0;
@@ -1593,7 +1593,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 				continue;
 			}
 
-			$table   = esc_sql( $wpdb->prefix . $table_suffix );
+			$table   = esc_sql( $this->full_table( $table_suffix ) );
 			$deleted = Opti_Behavior_DB::db_for( $table )->query(
 				$wpdb->prepare(
 					"DELETE FROM " . $table . " WHERE " . esc_sql( $column ) . " IN (" . $placeholders . ")",
@@ -2845,7 +2845,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 * This method is THE single cut of the journal: `Opti_Behavior_Background_Budget::log()`
 	 * calls it too, so both writers of `opti_behavior_cleanup_logs` obey one rule.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param array $logs Entries, newest first.
 	 * @return array At most CLEANUP_LOG_LIMIT entries, newest first.
 	 */
@@ -3327,7 +3327,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 				continue;
 			}
 
-			$full_table = esc_sql( $wpdb->prefix . $table_suffix );
+			$full_table = esc_sql( $this->full_table( $table_suffix ) );
 			$ok         = Opti_Behavior_DB::db_for( $full_table )->query( "OPTIMIZE TABLE `" . $full_table . "`" );
 			if ( false === $ok ) {
 				$warnings[] = sprintf(
@@ -3415,7 +3415,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 		$full_names    = array();
 		$suffix_lookup = array();
 		foreach ( $table_suffixes as $table_suffix ) {
-			$full_name                   = $wpdb->prefix . $table_suffix;
+			$full_name                   = $this->full_table( $table_suffix );
 			$full_names[]                = $full_name;
 			$suffix_lookup[ $full_name ] = $table_suffix;
 		}
@@ -3477,7 +3477,7 @@ class Opti_Behavior_Smart_Cleanup_Service {
 			return 0;
 		}
 
-		$table = esc_sql( $wpdb->prefix . $table_suffix );
+		$table = esc_sql( $this->full_table( $table_suffix ) );
 
 		return absint( Opti_Behavior_DB::db_for( $table )->get_var( "SELECT COUNT(*) FROM " . $table ) );
 	}
@@ -3976,9 +3976,25 @@ class Opti_Behavior_Smart_Cleanup_Service {
 	 */
 	private function table_exists( $table_suffix ) {
 		global $wpdb;
-		$exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . $table_suffix ) );
+		$table  = $this->full_table( $table_suffix );
+		$exists = Opti_Behavior_DB::db_for( $table )->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 
 		return ! empty( $exists );
+	}
+
+	/**
+	 * Full name of a table from its unprefixed suffix.
+	 *
+	 * Plugin tables follow the storage routing (separate database or own
+	 * prefix, OPT-3722); `$wpdb->prefix` alone named a table that is not there,
+	 * so prunes, sizes and OPTIMIZE were silently skipped.
+	 *
+	 * @since 1.11.3
+	 * @param string $table_suffix Unprefixed table suffix.
+	 * @return string
+	 */
+	private function full_table( $table_suffix ) {
+		return Opti_Behavior_DB::full_name( $table_suffix );
 	}
 
 	/**

@@ -738,7 +738,7 @@ class Opti_Behavior_Report_Scheduler {
 	 * Does the report logs table exist? (OPT-3722: a fresh install waits for
 	 * the first send.) Always true on an install that is not deferred.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool
 	 */
 	private function logs_ready() {
@@ -752,7 +752,7 @@ class Opti_Behavior_Report_Scheduler {
 	/**
 	 * Create the report logs table just before the first row is written.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool
 	 */
 	private function ensure_logs_table() {

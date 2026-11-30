@@ -1084,7 +1084,7 @@ trait Opti_Behavior_AB_Tests_Ajax {
 
 		$result = Opti_Behavior_DB::db()->update(
 			$table,
-			array( 'variant_data' => wp_json_encode( $merged ) ),
+			array( 'variant_data' => wp_json_encode( Opti_Behavior_AB_Test_Manager::sanitize_variant_data( $merged ) ) ),
 			array( 'id' => $variant_id ),
 			array( '%s' ),
 			array( '%d' )
@@ -1201,7 +1201,9 @@ trait Opti_Behavior_AB_Tests_Ajax {
 			'revenue'    => isset( $_POST['revenue'] ) ? floatval( $_POST['revenue'] ) : 0,
 		);
 
-		$this->process_conversion( $data );
+		if ( ! $this->process_conversion( $data ) ) {
+			wp_send_json_success( array( 'status' => 'ignored' ) );
+		}
 
 		wp_send_json_success();
 	}
@@ -1217,6 +1219,11 @@ trait Opti_Behavior_AB_Tests_Ajax {
 	 */
 	private function process_impression( $data ) {
 		if ( empty( $data['test_id'] ) || empty( $data['variant_id'] ) ) {
+			return;
+		}
+
+		// Public endpoint: only a running test and one of its own variants.
+		if ( ! $this->ab_public_test_variant_valid( absint( $data['test_id'] ), absint( $data['variant_id'] ) ) ) {
 			return;
 		}
 
@@ -1314,6 +1321,7 @@ trait Opti_Behavior_AB_Tests_Ajax {
 	 * Process a conversion event.
 	 *
 	 * @param array $data Conversion data { test_id, variant_id, goal_id, revenue }.
+	 * @return bool|null True when the conversion was written, falsy when ignored.
 	 */
 	private function process_conversion( $data ) {
 		if ( empty( $data['test_id'] ) || empty( $data['goal_id'] ) ) {
@@ -1338,6 +1346,14 @@ trait Opti_Behavior_AB_Tests_Ajax {
 			return; // Can't attribute conversion without variant.
 		}
 
+		// Public endpoint: the ids come from the browser. Only a running test,
+		// its own variant and goal, and a visitor who really saw the variant
+		// (impression of this session or visitor) can convert.
+		if ( ! $this->ab_public_conversion_allowed( $test_id, $variant_id, absint( $data['goal_id'] ), $visitor_id, $session_id ) ) {
+			return;
+		}
+		$data['revenue'] = $this->ab_bound_public_revenue( isset( $data['revenue'] ) ? $data['revenue'] : 0 );
+
 		$visitor_id = $this->resolve_ab_conversion_visitor_id( $test_id, $visitor_id, $session_id, $variant_id );
 
 		$should_track = apply_filters( 'opti_behavior_ab_should_track_conversion', true, $data, $visitor_id );
@@ -1361,6 +1377,108 @@ trait Opti_Behavior_AB_Tests_Ajax {
 			absint( $data['goal_id'] ),
 			$visitor_id
 		);
+
+		return true;
+	}
+
+	/**
+	 * Public A/B endpoints: is (test, variant) a running test and its own variant?
+	 *
+	 * @param int $test_id    A/B test ID.
+	 * @param int $variant_id Variant ID.
+	 * @return bool
+	 */
+	private function ab_public_test_variant_valid( $test_id, $variant_id ) {
+		static $cache = array();
+		$key = $test_id . ':' . $variant_id;
+		if ( isset( $cache[ $key ] ) ) {
+			return $cache[ $key ];
+		}
+		$valid = false;
+		if ( $test_id && $variant_id ) {
+			$test = Opti_Behavior_AB_Test_Database::get_test( $test_id );
+			if ( $test && isset( $test->status ) && Opti_Behavior_AB_Test_Database::STATUS_RUNNING === $test->status ) {
+				$variant = Opti_Behavior_AB_Test_Database::get_variant( $variant_id );
+				$valid   = $variant && isset( $variant->test_id ) && (int) $variant->test_id === (int) $test_id;
+			}
+		}
+		$cache[ $key ] = $valid;
+		return $valid;
+	}
+
+	/**
+	 * Public conversion endpoints: refuse a conversion the browser could forge.
+	 *
+	 * Allowed only when the test is running, the variant and the goal belong to
+	 * the test, and an impression of that variant exists for the same session
+	 * or the same visitor. Server-side callers (Pro WooCommerce goals) call
+	 * Opti_Behavior_AB_Test_Database::record_conversion() directly and are not
+	 * affected.
+	 *
+	 * @param int    $test_id    A/B test ID.
+	 * @param int    $variant_id Variant ID.
+	 * @param int    $goal_id    Goal ID.
+	 * @param string $visitor_id Visitor ID of the request.
+	 * @param string $session_id Session ID of the request.
+	 * @return bool
+	 */
+	private function ab_public_conversion_allowed( $test_id, $variant_id, $goal_id, $visitor_id, $session_id ) {
+		if ( ! $goal_id || ! $this->ab_public_test_variant_valid( $test_id, $variant_id ) ) {
+			return false;
+		}
+		$goal = Opti_Behavior_AB_Test_Database::get_goal( $goal_id );
+		if ( ! $goal || ! isset( $goal->test_id ) || (int) $goal->test_id !== (int) $test_id ) {
+			return false;
+		}
+
+		$session_id = (string) $session_id;
+		$visitor_id = (string) $visitor_id;
+		if ( '' === $session_id && '' === $visitor_id ) {
+			return false;
+		}
+
+		global $wpdb;
+		$impressions_table = esc_sql( Opti_Behavior_DB::table( 'ab_impressions' ) );
+		$who_sql           = array();
+		$who_args          = array( (int) $test_id, (int) $variant_id );
+		if ( '' !== $session_id ) {
+			$who_sql[]  = 'session_id = %s';
+			$who_args[] = $session_id;
+		}
+		if ( '' !== $visitor_id ) {
+			$who_sql[]  = 'visitor_id = %s';
+			$who_args[] = $visitor_id;
+		}
+
+		// $who_sql only holds the fixed fragments 'session_id = %s' / 'visitor_id = %s'; every value goes through prepare().
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+		$seen = Opti_Behavior_DB::db()->get_var(
+			$wpdb->prepare(
+				"SELECT 1 FROM {$impressions_table} WHERE test_id = %d AND variant_id = %d AND ( " . implode( ' OR ', $who_sql ) . ' ) LIMIT 1',
+				$who_args
+			)
+		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+
+		return ! empty( $seen );
+	}
+
+	/**
+	 * Bound a revenue value sent by the browser: finite, >= 0, capped.
+	 *
+	 * Cap = 1,000,000 per conversion, filterable through
+	 * `opti_behavior_ab_max_public_revenue`.
+	 *
+	 * @param mixed $revenue Raw revenue.
+	 * @return float
+	 */
+	private function ab_bound_public_revenue( $revenue ) {
+		$revenue = is_numeric( $revenue ) ? (float) $revenue : 0.0;
+		if ( ! is_finite( $revenue ) || $revenue < 0 ) {
+			return 0.0;
+		}
+		$cap = (float) apply_filters( 'opti_behavior_ab_max_public_revenue', 1000000.0 );
+		return ( $cap > 0 && $revenue > $cap ) ? $cap : $revenue;
 	}
 
 	/**
@@ -1391,15 +1509,17 @@ trait Opti_Behavior_AB_Tests_Ajax {
 		global $wpdb;
 		$impressions_table = esc_sql( Opti_Behavior_DB::table( 'ab_impressions' ) );
 
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from Opti_Behavior_DB, no user input.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$impression_visitor_id = Opti_Behavior_DB::db()->get_var(
 			$wpdb->prepare(
-				"SELECT visitor_id FROM {$impressions_table} WHERE test_id = %d AND variant_id = %d AND session_id = %s ORDER BY id DESC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				"SELECT visitor_id FROM {$impressions_table} WHERE test_id = %d AND variant_id = %d AND session_id = %s ORDER BY id DESC LIMIT 1",
 				$test_id,
 				$variant_id,
 				$session_id
 			)
 		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		if ( ! empty( $impression_visitor_id ) ) {
 			return sanitize_text_field( $impression_visitor_id );

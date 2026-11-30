@@ -22,7 +22,9 @@ class Opti_Behavior_Report_Signals {
 	/**
 	 * Signals in the order of the admin menu (Traffic is printed before).
 	 */
-	const ORDER = array( 'heatmaps', 'recordings', 'funnels', 'shop', 'user_journeys', 'errors', 'forms', 'smart_insights', 'ab_testing' );
+	// OPT-3980: `ads` is filled by Pro only (Smart Ads Insight) and comes last,
+	// like its menu entry; in Free it is never shown, not even locked.
+	const ORDER = array( 'heatmaps', 'recordings', 'funnels', 'shop', 'user_journeys', 'errors', 'forms', 'smart_insights', 'ab_testing', 'ads' );
 
 	/**
 	 * Pro signals shown locked (one line, no figure) in Free.
@@ -155,6 +157,10 @@ class Opti_Behavior_Report_Signals {
 				'url'      => $url,
 				'state'    => $state,
 			);
+			// Optional link text (Pro Ads block: "Open Ads Insight"); the email template needs url + link.
+			if ( '' !== $url && isset( $block['link'] ) && '' !== (string) $block['link'] ) {
+				$by_id[ $id ]['link'] = sanitize_text_field( (string) $block['link'] );
+			}
 		}
 
 		$out = array();

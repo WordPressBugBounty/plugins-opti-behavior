@@ -378,6 +378,7 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                 <div class="dashboard-sections">
                 <?php $this->render_dashboard_section_open( 1, 'key-metrics', __( 'Traffic Overview', 'opti-behavior' ), true ); ?>
                     <?php $this->render_dashboard_stats( $dashboard_data['stats'], $dashboard_data['changes'] ); ?>
+                    <?php // OPT-4346 (HX 28/11): no extra widget slot after the stats cards; Real-time Visitors follows them directly. ?>
                     <!--
                     ╔══════════════════════════════════════════════════════════════════════════════╗
                     ║                        DASHBOARD WIDGET DISPLAY ORDER                        ║
@@ -768,6 +769,8 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                             </div>
                         </div>
                     </div>
+
+                    <?php $this->render_ads_pro_teaser(); ?>
 
                     <!-- Top Countries Widget -->
                     <div id="countries-widget" class="dashboard-widget countries-widget">
@@ -1521,6 +1524,40 @@ if ( ! trait_exists( 'opti_behavior_Dashboard_Views_Trait' ) ) {
                 'os_list' => $os_list,
                 'total_sessions' => $total_sessions
             );
+        }
+
+        /**
+         * One static card presenting Smart Ads Insight, a Pro feature (OPT-3985 C).
+         *
+         * Free holds nothing of Smart Ads Insight (HX, 21/11): no table, no column,
+         * no collection. This card reads no data, runs no query and calls nothing
+         * over the network — it only prints a sentence and the usual "Try Pro"
+         * link. Hidden as soon as the Pro side of the feature is loaded.
+         *
+         * @return void
+         */
+        private function render_ads_pro_teaser() {
+            if ( class_exists( 'OptiBehavior_Pro_Ads_Meta' ) ) {
+                return;
+            }
+
+            $has_invite = class_exists( 'Opti_Behavior_Trial_Invite' );
+            $url        = $has_invite
+                ? Opti_Behavior_Trial_Invite::link_url( 'ads-insight' )
+                : 'https://optiuser.com/opti-behavior/pro-trial/';
+            // The wording of every other Pro link of Free (no new string).
+            $label = $has_invite ? Opti_Behavior_Trial_Invite::link_text() : __( 'Try Pro free for 6 months', 'opti-behavior' );
+            ?>
+                    <div id="ads-pro-teaser" class="dashboard-widget ads-pro-teaser">
+                        <div class="widget-header">
+                            <h3 class="widget-title"><span class="widget-icon"><i data-lucide="megaphone"></i></span> <?php esc_html_e( 'Smart Ads Insight (Pro)', 'opti-behavior' ); ?></h3>
+                        </div>
+                        <div class="widget-content">
+                            <p class="ads-pro-teaser__text"><?php esc_html_e( 'Connect your Meta Ads account to see what your ads cost and how the visitors they bring behave on your site: time, scroll, forms, leads, downloads and orders.', 'opti-behavior' ); ?></p>
+                            <a class="ob-try-pro-link ads-pro-teaser__link" href="<?php echo esc_url( $url ); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html( $label ); ?></a>
+                        </div>
+                    </div>
+            <?php
         }
 
         /**

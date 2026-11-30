@@ -1430,7 +1430,7 @@
 			$categoryList.empty();
 			$categoryChecks.filter(':checked').each(function() {
 				var label = $(this).closest('label').find('.condition-label strong').text();
-				$categoryList.append('<li>' + label + '</li>');
+				$categoryList.append($('<li>').text(label));
 			});
 
 			// Update modal warning body text
@@ -1852,7 +1852,9 @@
 		 * Escape a value before writing AJAX data into HTML.
 		 */
 		function escapeHtml(value) {
-			return $('<div>').text(value === null || typeof value === 'undefined' ? '' : String(value)).html();
+			// OPT-4319: quotes escaped too (safe inside attributes as well as text).
+			return $('<div>').text(value === null || typeof value === 'undefined' ? '' : String(value)).html()
+				.replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 		}
 
 		/**

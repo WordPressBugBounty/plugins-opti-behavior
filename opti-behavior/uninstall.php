@@ -99,11 +99,15 @@ delete_option( 'opti_behavior_delete_on_uninstall' );
 delete_option( 'opti_behavior_db_size_cap_state' );
 delete_option( 'opti_behavior_db_schema_migration_state' );
 delete_option( 'opti_behavior_db_space_reclaim_state' );
+delete_option( 'opti_behavior_cold_compress_state' );
+delete_option( 'opti_behavior_cold_compress_lock' );
 delete_option( 'opti_behavior_db_space_reclaim_lock' );
 // Separate database (OPT-3199): write journal counters + table migration state.
 delete_option( 'opti_behavior_db_buffer_state' );
 delete_option( 'opti_behavior_db_buffer_pending' );
+delete_option( 'opti_behavior_db_buffer_secret' );
 delete_option( 'opti_behavior_db_table_migration' );
+delete_option( 'opti_behavior_db_leftover_question' );
 delete_option( 'opti_behavior_db_last_error' );
 delete_option( 'opti_behavior_db_key_fallback' );
 delete_option( 'opti_behavior_page_type_prune_migrated' );
@@ -384,6 +388,7 @@ wp_clear_scheduled_hook( 'opti_behavior_ab_cleanup' );
 wp_clear_scheduled_hook( 'opti_behavior_db_size_cap_run' );
 wp_clear_scheduled_hook( 'opti_behavior_db_schema_migration_run' );
 wp_clear_scheduled_hook( 'opti_behavior_db_space_reclaim_run' );
+wp_clear_scheduled_hook( 'opti_behavior_cold_file_compress_run' );
 wp_clear_scheduled_hook( 'opti_behavior_daily_heartbeat' );
 wp_clear_scheduled_hook( 'opti_behavior_shop_weekly_report' );
 // --- One-off events ---
@@ -536,6 +541,9 @@ delete_option( 'opti_behavior_heatmap_sync_slow_pages' );
 delete_option( 'opti_behavior_shop_add_guard_since' );
 // OPT-3822: CDN / reverse-proxy probe (hashed samples of announced clients).
 delete_option( 'opti_behavior_proxy_probe' );
+// OPT-3935 (QA OPT-3932): markers of the deferred table creation.
+delete_option( 'opti_behavior_feature_tables_deferred' );
+delete_option( 'opti_behavior_shared_tables_deferred' );
 
 // Delete the debug log folder (default uploads/opti-behavior-logs/; honours
 // custom_log_path + log_folder). Only OUR files are removed and the folder is

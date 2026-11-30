@@ -672,7 +672,7 @@ class Opti_Behavior_AB_Test_Database {
 	 * True only on an install that was created fresh with the deferral marker
 	 * AND does not have the table yet; anything else behaves as before.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool
 	 */
 	public static function decision_log_deferred() {
@@ -686,7 +686,7 @@ class Opti_Behavior_AB_Test_Database {
 	/**
 	 * Does the decision log table exist? Cached per request.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @param bool $flush Re-read instead of using the cached answer.
 	 * @return bool
 	 */
@@ -705,7 +705,7 @@ class Opti_Behavior_AB_Test_Database {
 	/**
 	 * Create the decision log table just before the first row is written.
 	 *
-	 * @since 1.11.2
+	 * @since 1.11.1
 	 * @return bool False only when it is still missing (dead-end database).
 	 */
 	public static function ensure_decision_log_table() {
@@ -1450,6 +1450,9 @@ class Opti_Behavior_AB_Test_Database {
 
 		$data = wp_parse_args( $data, $defaults );
 
+		// Every variant write goes through the shared filter (unfiltered_html rule).
+		$data['variant_data'] = Opti_Behavior_AB_Test_Manager::sanitize_variant_data( $data['variant_data'] );
+
 		if ( is_array( $data['variant_data'] ) ) {
 			$data['variant_data'] = wp_json_encode( $data['variant_data'] );
 		}
@@ -1515,6 +1518,11 @@ class Opti_Behavior_AB_Test_Database {
 	 */
 	public static function update_variant( $variant_id, $data ) {
 		global $wpdb;
+
+		// Every variant write goes through the shared filter (unfiltered_html rule).
+		if ( array_key_exists( 'variant_data', $data ) ) {
+			$data['variant_data'] = Opti_Behavior_AB_Test_Manager::sanitize_variant_data( $data['variant_data'] );
+		}
 
 		if ( isset( $data['variant_data'] ) && is_array( $data['variant_data'] ) ) {
 			$data['variant_data'] = wp_json_encode( $data['variant_data'] );

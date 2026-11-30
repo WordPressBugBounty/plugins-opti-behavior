@@ -2186,8 +2186,28 @@ class Opti_Behavior_Dashboard_Exporter {
 		if ( is_array( $value ) || is_object( $value ) ) {
 			$value = wp_json_encode( $value );
 		}
+		return self::guard_csv_formula( (string) $value );
+	}
+
+	/**
+	 * Neutralize a CSV cell a spreadsheet would read as a formula.
+	 *
+	 * Shared by every CSV writer of Free and Pro. A cell starting with
+	 * = + - @, a tab or a carriage return (after optional leading spaces or
+	 * line feeds) gets a leading apostrophe. Numeric values (e.g. "-5") stay
+	 * untouched so they remain numbers.
+	 *
+	 * @param mixed $value Cell value (scalar).
+	 * @return string
+	 */
+	public static function guard_csv_formula( $value ) {
 		$value = (string) $value;
-		if ( '' !== $value && preg_match( '/^[=+\-@]/', $value ) ) {
+		// A plain number (-5, 1.2e3) stays a number; is_numeric() also accepts
+		// leading whitespace ("\t-1"), so those go through the check below.
+		if ( '' === $value || ( is_numeric( $value ) && ! preg_match( '/^\s/', $value ) ) ) {
+			return $value;
+		}
+		if ( preg_match( '/^[ \n]*[=+\-@\t\r]/', $value ) ) {
 			$value = "'" . $value;
 		}
 		return $value;

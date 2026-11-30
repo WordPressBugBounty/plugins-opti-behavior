@@ -63,6 +63,7 @@ class Opti_Behavior_Heatmap_Autoloader {
 		'Opti_Behavior_Stats_Spam_Filter'       => 'includes/class-opti-behavior-stats-spam-filter.php',
 		'Opti_Behavior_IP_Exclusion'            => 'includes/class-opti-behavior-ip-exclusion.php',
 		'Opti_Behavior_Ingest_Gate'             => 'includes/class-opti-behavior-ingest-gate.php',
+		'Opti_Behavior_Proxy_Detector'          => 'includes/class-opti-behavior-proxy-detector.php',
 		'Opti_Behavior_Stats_Repository'        => 'includes/class-opti-behavior-stats-repository.php',
 		'Opti_Behavior_Smart_Cleanup_Service'    => 'includes/class-opti-behavior-smart-cleanup-service.php',
 		// Unified Cleanup Tasks panel (Danger Zone → Smart Cleanup).
@@ -168,12 +169,14 @@ class Opti_Behavior_Heatmap_Autoloader {
 			&& strpos( $class_name, 'Opti_Behavior_AB_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_IP_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Ingest_' ) !== 0
+			&& strpos( $class_name, 'Opti_Behavior_Proxy_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Retention_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Dimension_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_DB_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Trial_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Storage_' ) !== 0
 			&& strpos( $class_name, 'Opti_Behavior_Background_' ) !== 0
+			&& strpos( $class_name, 'Opti_Behavior_Cold_' ) !== 0
 			&& 'Opti_Behavior_DB' !== $class_name
 		) {
 			return;

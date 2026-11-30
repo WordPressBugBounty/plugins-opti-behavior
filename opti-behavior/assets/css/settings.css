@@ -348,6 +348,39 @@ body.opti-behavior_page_opti-behavior-settings #wpfooter {
 	margin-left: 8px;
 }
 
+/*
+ * Select / textarea inside a settings grid (OPT-3866).
+ * They fill the control column like the toggles and number inputs do, so the
+ * left edge of every control of a tab lines up, and they get the same purple
+ * focus ring as .number-input.
+ */
+.opti-behavior-settings-form .setting-control select,
+.opti-behavior-settings-form .setting-control textarea.large-text {
+	width: 100%;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+
+.opti-behavior-settings-form .setting-control select {
+	height: 40px;
+	font-size: 15px;
+}
+
+.opti-behavior-settings-form .setting-control textarea.large-text {
+	min-height: 96px;
+	padding: 10px 12px;
+	line-height: 1.5;
+	resize: vertical;
+}
+
+.opti-behavior-settings-form .setting-control select:focus,
+.opti-behavior-settings-form .setting-control textarea.large-text:focus {
+	border-color: #6c5ce7;
+	box-shadow: 0 0 0 3px rgba(108, 92, 231, 0.1);
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+}
+
 /* Toggle Switch */
 .toggle-switch {
 	display: flex;
@@ -6114,7 +6147,11 @@ body.opti-behavior_page_opti-behavior-settings #wpfooter {
 .ob-store-choice__title { display: block; font-size: 14px; font-weight: 600; color: #111827; }
 .ob-store-choice__help { display: block; font-size: 13px; color: #4b5563; margin-top: 4px; }
 .ob-store-choice.is-selected { border-color: #6c5ce7; background: #f7f6ff; box-shadow: inset 0 0 0 1px #6c5ce7; }
-.ob-store-choice.is-disabled { opacity: .6; cursor: not-allowed; }
+/* OPT-3923: opacity on the whole card dropped the title/help below 4.5:1 on
+   white. Dim the control only, keep the text at its normal readable color. */
+.ob-store-choice.is-disabled { cursor: not-allowed; background: #f9fafb; border-color: #e5e7eb; }
+.ob-store-choice.is-disabled:hover { border-color: #e5e7eb; background: #f9fafb; }
+.ob-store-choice.is-disabled input { opacity: .5; cursor: not-allowed; }
 .ob-store-choice:focus-within { outline: 2px solid #6c5ce7; outline-offset: 2px; }
 .ob-store-choices--compact .ob-store-choice { padding: 12px 16px; border-radius: 10px; }
 

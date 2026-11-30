@@ -104,6 +104,9 @@ class Opti_Behavior_IP_Exclusion {
 	 * - REMOTE_ADDR is private / reserved (reverse proxy on the host or LAN) =>
 	 *   the right-most public X-Forwarded-For hop (the one our proxy appended),
 	 *   else X-Real-IP;
+	 * - the owner turned on "my site is behind a CDN / reverse proxy"
+	 *   (OPT-3822, off by default) => the FIRST public X-Forwarded-For hop (the
+	 *   client, the hops after it are the proxies), else X-Real-IP;
 	 * - otherwise REMOTE_ADDR itself.
 	 *
 	 * @return string Visitor IP ('' when unavailable, e.g. CLI).
@@ -126,6 +129,17 @@ class Opti_Behavior_IP_Exclusion {
 				if ( '' !== $hop ) {
 					$ip = $hop;
 				}
+			} elseif ( self::trusts_proxy_headers() ) {
+				// OPT-3822: public exit of a CDN / reverse proxy, declared by
+				// the owner. The client is the FIRST public hop of the chain.
+				$hop = self::forwarded_client_ip( true );
+				if ( '' !== $hop ) {
+					$ip = $hop;
+				}
+			} elseif ( class_exists( 'Opti_Behavior_Proxy_Detector' ) ) {
+				// Setting off: only look, so the Setup check can tell the owner
+				// that every visitor arrives from the same address (OPT-3822).
+				Opti_Behavior_Proxy_Detector::note_request( $remote, self::forwarded_client_ip( true ) );
 			}
 		}
 
@@ -164,14 +178,61 @@ class Opti_Behavior_IP_Exclusion {
 	}
 
 	/**
-	 * Client IP reported by a trusted local reverse proxy.
+	 * Largest number of X-Forwarded-For hops we read (OPT-3822).
 	 *
-	 * @return string Right-most public X-Forwarded-For hop, else a valid
-	 *                X-Real-IP, else ''.
+	 * A real chain is 1-3 hops; a long header is either a broken proxy or an
+	 * attempt to make us walk a huge list on every request.
+	 *
+	 * @var int
 	 */
-	private static function forwarded_client_ip() {
+	const MAX_FORWARDED_HOPS = 10;
+
+	/**
+	 * Whether the owner declared a CDN / reverse proxy in front of the site.
+	 *
+	 * Off by default: without this setting a forwarding header is never
+	 * believed from a public peer (WordPress.org security review of 1.9.2).
+	 * Stored in the shared `opti_behavior_traffic_settings` option, key
+	 * `trust_proxy_headers` (Settings -> Traffic & Behavior).
+	 *
+	 * @since 1.11.1
+	 * @return bool
+	 */
+	public static function trusts_proxy_headers() {
+		$settings = function_exists( 'get_option' ) ? get_option( 'opti_behavior_traffic_settings', array() ) : array();
+		$trusted  = is_array( $settings ) && ! empty( $settings['trust_proxy_headers'] );
+
+		/**
+		 * Filter the trusted-proxy switch (custom hosting setups).
+		 *
+		 * @since 1.11.1
+		 * @param bool $trusted Whether X-Forwarded-For / X-Real-IP are believed.
+		 */
+		return (bool) apply_filters( 'opti_behavior_trust_proxy_headers', $trusted );
+	}
+
+	/**
+	 * Client IP reported by a trusted reverse proxy.
+	 *
+	 * @param bool $leftmost True to take the FIRST public hop (the client, when
+	 *                       the proxy in front of us appends its own hops),
+	 *                       false for the right-most one (local proxy: only the
+	 *                       hop our own proxy appended can be believed).
+	 * @return string Public X-Forwarded-For hop, else a valid X-Real-IP, else ''.
+	 */
+	private static function forwarded_client_ip( $leftmost = false ) {
 		if ( ! empty( $_SERVER['HTTP_X_FORWARDED_FOR'] ) ) {
-			$hops = array_reverse( explode( ',', sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_FOR'] ) ) ) );
+			$hops = explode( ',', sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_FOR'] ) ) );
+			// Cap the hops on the side we actually read, never the other one: in
+			// right-most mode only the hop our own proxy appended can be
+			// believed, so keeping the FIRST ten would hand the choice back to
+			// the visitor (OPT-3822 D-01).
+			$hops = $leftmost
+				? array_slice( $hops, 0, self::MAX_FORWARDED_HOPS )
+				: array_slice( $hops, -self::MAX_FORWARDED_HOPS );
+			if ( ! $leftmost ) {
+				$hops = array_reverse( $hops );
+			}
 			foreach ( $hops as $hop ) {
 				$hop = trim( $hop );
 				if ( self::is_public_ip( $hop ) ) {

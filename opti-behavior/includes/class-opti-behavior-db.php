@@ -236,6 +236,27 @@ class Opti_Behavior_DB {
 	}
 
 	/**
+	 * Full name of a table given without prefix, plugin or WordPress.
+	 *
+	 * Plugin tables (either spelling) follow the storage routing via table();
+	 * anything else keeps the WordPress prefix. For loops over suffix lists
+	 * that used `$wpdb->prefix . $suffix` and so missed routed tables (OPT-4486).
+	 *
+	 * @param string $suffix Table name without prefix.
+	 * @return string
+	 */
+	public static function full_name( $suffix ) {
+		global $wpdb;
+
+		$suffix = (string) $suffix;
+		if ( self::is_plugin_table( $suffix ) ) {
+			return self::table( $suffix );
+		}
+
+		return $wpdb->prefix . $suffix;
+	}
+
+	/**
 	 * Does this full table name belong to the plugin?
 	 *
 	 * Used where the table name only becomes known at run time (helpers that
