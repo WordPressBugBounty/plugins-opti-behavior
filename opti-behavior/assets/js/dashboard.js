@@ -706,9 +706,22 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 								Object.assign(window.opti_behaviorData.dashboard.charts, result.data);
 							}
 
+							// OPT-4574: a render error is not a server error. It gets its own
+							// catch (always in the console, with the stack), and the figures
+							// of THIS answer are never announced as "loaded" when the block
+							// could not draw them.
 							const okAt = new Date();
+							try {
+								widget.callback(result.data);
+							} catch (renderError) {
+								if (typeof console !== 'undefined' && console.error) {
+									console.error('[Opti-Behavior] Widget render error: ' + widget.name, renderError);
+								}
+								if (window.OptiBehaviorDebug) window.OptiBehaviorDebug.error('Widget render error: ' + widget.name, 'dashboard', renderError);
+								showWidgetError(widget, false);
+								return { widget: widget.name, success: false, render: true };
+							}
 							widgetIdsOf(widget).forEach(function(id) { widgetLastOk[id] = okAt; clearWidgetError(id); });
-							widget.callback(result.data);
 						} else {
 							if (widget.name === 'summary_stats') {
 								// `success:false` / malformed payload: the summary_stats
@@ -1065,6 +1078,22 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 
 		// Device Types Widget with Donut Chart + Styled Legend Table
 		(function(){
+		  // OPT-4574: this closure has no access to the escapeHtml() of the main
+		  // dashboard closure further down; calling that one threw a ReferenceError
+		  // and turned the Operating Systems block into "could not be loaded".
+		  function escapeHtml(text) {
+		    if (text === null || typeof text === 'undefined') return '';
+		    return String(text)
+		      .replace(/&/g, '&amp;')
+		      .replace(/</g, '&lt;')
+		      .replace(/>/g, '&gt;')
+		      .replace(/"/g, '&quot;')
+		      .replace(/'/g, '&#039;');
+		  }
+		  // OPT-4574: a row label can arrive as a number (PHP array key) or null.
+		  function labelText(value) {
+		    return (value === null || typeof value === 'undefined') ? '' : String(value).trim();
+		  }
 		  // Device type colors: Desktop (blue), Mobile (green), Tablet (orange)
 		  const DEVICE_COLORS = {
 		    'Desktop': '#3B82F6',
@@ -1093,7 +1122,7 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 		      return {
 		        name: deviceLabels[name],
 		        rawName: name,
-		        count: item ? (item.count || 0) : 0,
+		        count: item ? (Number(item.count) || 0) : 0,
 		        prevCount: item ? (item.previous_count || 0) : 0,
 		        color: DEVICE_COLORS[name]
 		      };
@@ -1256,7 +1285,7 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 		    if (!osData.length && !osFiltersActive && data.dashboard.visitors) {
 		      const map = {};
 		      (data.dashboard.visitors || []).forEach(v => {
-		        const os = (v.os || '').trim();
+		        const os = labelText(v.os);
 		        const osLower = os.toLowerCase();
 		        if (!os || osLower === 'unknown' || osLower === 'undefined' || osLower === 'other') return;
 		        map[os] = (map[os] || 0) + 1;
@@ -1266,7 +1295,7 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 
 		    // Filter out unknown/invalid OS
 		    osData = osData.filter(os => {
-		      const name = (os.os || os.name || '').trim().toLowerCase();
+		      const name = labelText(os && (os.os || os.name)).toLowerCase();
 		      return name && name !== 'unknown' && name !== 'undefined' && name !== 'other';
 		    });
 
@@ -1288,7 +1317,8 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 		      'iOS': '#007aff',
 		      'Android': '#3ddc84',
 		      'Linux': '#fcc624',
-		      'ChromeOS': '#4285f4'
+		      'ChromeOS': '#4285f4',
+		      'Chrome OS': '#4285f4'
 		    };
 
 		    // Hide empty state if it exists (data is available)
@@ -1316,13 +1346,13 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 		      legendBody.innerHTML = '';
 
 		      // Calculate total and percentages
-		      const total = osData.reduce((sum, os) => sum + (os.count || 0), 0);
+		      const total = osData.reduce((sum, os) => sum + (Number(os.count) || 0), 0);
 
 		      // OPT-2293: rows carry previous_count; flag of the widget AJAX payload
 		      const osNotComparable = !!data.dashboard.charts.operating_systems_not_comparable;
 		      osData.forEach(os => {
-		        const count = os.count || 0;
-		        const prevCount = os.previous_count || os.prevCount || 0;
+		        const count = Number(os.count) || 0;
+		        const prevCount = Number(os.previous_count || os.prevCount) || 0;
 		        const percentage = total > 0 ? ((count / total) * 100).toFixed(1) : 0;
 		        const color = OS_COLORS[os.os] || OS_COLORS[os.name] || '#6b7280';
 
@@ -1348,8 +1378,8 @@ window.optiBehaviorAdvancedFiltersHash = window.optiBehaviorAdvancedFiltersHash 
 		    }
 
 		    // Prepare chart data
-		    const labels = osData.map(os => os.os || os.name);
-		    const chartData = osData.map(os => os.count || 0);
+		    const labels = osData.map(os => labelText(os.os || os.name));
+		    const chartData = osData.map(os => Number(os.count) || 0);
 		    const chartColors = labels.map(label => OS_COLORS[label] || '#6b7280');
 
 		    // Destroy existing chart if it exists
@@ -2679,13 +2709,13 @@ x = Math.min(x, maxX);
 			  const osEl = document.getElementById('operating-systems-chart');
 			  if (osEl && window.opti_behaviorData && window.opti_behaviorData.dashboard) {
 			    const osItems = (window.opti_behaviorData.dashboard.charts?.operating_systems)||[];
-			    const filtered = osItems.filter(i=>{ const s=(i?.os||'').trim().toLowerCase(); return s && s!=='unknown' && s!=='undefined' && s!=='other'; });
+			    const filtered = osItems.filter(i=>{ const s=String(i?.os ?? '').trim().toLowerCase(); return s && s!=='unknown' && s!=='undefined' && s!=='other'; });
 			    let labels = filtered.map(i=>i.os);
 			    let data = filtered.map(i=>i.count||0);
 			    if (!labels.length && window.opti_behaviorData.dashboard.visitors) {
 			      const arr = window.opti_behaviorData.dashboard.visitors || [];
 			      const map = {};
-			      arr.forEach(v=>{ const raw=(v.os||''); const k=raw.trim(); const lk=k.toLowerCase(); if(!k||lk==='unknown'||lk==='undefined'||lk==='other') return; map[k]=(map[k]||0)+1; });
+			      arr.forEach(v=>{ const raw=String(v.os ?? ''); const k=raw.trim(); const lk=k.toLowerCase(); if(!k||lk==='unknown'||lk==='undefined'||lk==='other') return; map[k]=(map[k]||0)+1; });
 			      labels = Object.keys(map);
 			      data = labels.map(l=>map[l]);
 			    }
@@ -4217,7 +4247,8 @@ x = Math.min(x, maxX);
 				}
 			})
 			.catch(error => {
-				// console.error('Dashboard refresh failed:', error);
+				// OPT-4574: never silent (a render error here used to vanish).
+				if (typeof console !== 'undefined' && console.error) console.error('[Opti-Behavior] Dashboard refresh error', error);
 			})
 			.finally(() => {
 				// Reset button state
@@ -4981,7 +5012,7 @@ x = Math.min(x, maxX);
 			function updateOperatingSystems(items){
 				const el = document.getElementById('operating-systems-chart');
 				if(!el || typeof Chart==='undefined') return;
-				const cleaned = (items||[]).filter(it=>{ const s=((it?.os)||(it?.name)||'').trim().toLowerCase(); return s && s!=='unknown' && s!=='undefined' && s!=='other'; });
+				const cleaned = (items||[]).filter(it=>{ const s=String((it?.os)||(it?.name)||'').trim().toLowerCase(); return s && s!=='unknown' && s!=='undefined' && s!=='other'; });
 				let labels = cleaned.map(i=>i.os||i.name);
 				let data = cleaned.map(i=>i.count||0);
 				// Visitors fallback: never when advanced filters are active (visitors
@@ -5091,7 +5122,10 @@ x = Math.min(x, maxX);
 				}
 
 				// Calculate total for percentages
-				const total = items.reduce((sum, item) => sum + (item.count || 0), 0);
+				const total = items.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+				// OPT-4573: `i18n` above only exists in the empty branch; a row with no
+				// name / code threw a ReferenceError and the whole block showed the error line.
+				const countryStrings = (window.opti_behaviorDashboard && window.opti_behaviorDashboard.i18n) || (window.opti_behaviorData && window.opti_behaviorData.strings) || {};
 
 				// Country code to ISO code mapping for professional flag icons
 				const countryToISO = {
@@ -5132,9 +5166,9 @@ x = Math.min(x, maxX);
 
 				// Build table rows with professional styling
 				items.forEach((item, index) => {
-					const countryName = item.country_name || item.country || (i18n.unknown || 'Unknown');
-					const countryCode = item.country || '';
-					const count = item.count || 0;
+					const countryName = String(item.country_name == null ? '' : item.country_name).trim() || String(item.country == null ? '' : item.country).trim() || (countryStrings.unknown || 'Unknown');
+					const countryCode = String(item.country == null ? '' : item.country).trim();
+					const count = Number(item.count) || 0;
 					const percentage = total > 0 ? Math.round((count / total) * 100) : 0;
 
 					// Get ISO code for flag - use the country code directly from database (already 2-letter ISO code)
@@ -5279,7 +5313,7 @@ x = Math.min(x, maxX);
 
 				// Helper function to get referrer icon SVG with real multi-color branding
 				function getReferrerIconSVG(referrer) {
-					const name = (referrer || '').toLowerCase();
+					const name = String(referrer || '').toLowerCase();
 
 					// Direct / None - Blue gradient house icon
 					if (name.includes('direct') || name.includes('none')) {
@@ -5996,7 +6030,7 @@ x = Math.min(x, maxX);
 			.catch(function(err) {
 				// Hide loading indicator on error
 				hideWidgetLoading('visitor-heatmap-widget');
-				// console.error('Visitor heatmap load error:', err);
+				if (typeof console !== 'undefined' && console.error) console.error('[Opti-Behavior] Widget load or render error: visitor_heatmap', err);
 				container.innerHTML = '<div class="optibehavior-empty-state is-visible"><div class="optibehavior-empty-title">' + ((window.opti_behaviorDashboard&&window.opti_behaviorDashboard.i18n&&window.opti_behaviorDashboard.i18n.errorLoadingHeatmap)||'Error loading heatmap') + '</div></div>';
 			});
 		}
@@ -6181,7 +6215,7 @@ x = Math.min(x, maxX);
 
 			// Filter out invalid entries
 			var validData = resolutionData.filter(function(item) {
-				var res = item.resolution || '';
+				var res = item && item.resolution != null ? String(item.resolution).trim().toLowerCase() : '';
 				return res !== '' && res !== 'unknown' && res !== 'undefined' && res !== 'other';
 			});
 
@@ -6235,7 +6269,7 @@ x = Math.min(x, maxX);
 
 			validData.forEach(function(item, index) {
 				var count = parseInt(item.count) || 0;
-				labels.push(item.resolution);
+				labels.push(String(item.resolution).trim());
 				chartData.push(count);
 				chartColors.push(RESOLUTION_COLORS[index % RESOLUTION_COLORS.length]);
 			});
@@ -6256,7 +6290,7 @@ x = Math.min(x, maxX);
 						<td class="resolution-type-cell">
 							<span>
 								<span class="legend-color-dot" style="background-color: ${color};"></span>
-								${item.resolution}
+								${String(item.resolution).trim().replace(/[&<>"']/g, function(c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; })}
 							</span>
 						</td>
 						<td class="resolution-stats-cell">

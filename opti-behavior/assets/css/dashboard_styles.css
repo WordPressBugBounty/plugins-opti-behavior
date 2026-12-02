@@ -1856,6 +1856,12 @@ a.ob-site-report-link:focus {
         font-size: 13px;
         line-height: 1.4;
         white-space: nowrap;
+        /* OPT-4573: a very long label must not push the figures out of the card. */
+        display: inline-block;
+        max-width: 220px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        vertical-align: middle;
     }
 
     /* OS stats cell (right column) - matching Traffic Classification pattern */

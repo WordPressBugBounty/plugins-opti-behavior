@@ -2,6 +2,9 @@
 
 The canonical, always up-to-date changelog is published at https://optiuser.com/opti-behavior/changelog/
 
+= 1.11.3.1 - 2026-12-01 =
+* **Fix:** The Traffic dashboard block "Operating Systems" showed "This block could not be loaded." It loads again, and an unexpected value can no longer break a dashboard block.
+
 = 1.11.3 - 2026-11-30 =
 * **Change:** Smart Insights accepts extra tabs from Opti-Behavior Pro (Pro 1.11.3 adds an "Ads Insight" tab). The Free plugin collects no advertising data.
 * **Change:** Scheduled e-mail reports: an Ads block is shown when Opti-Behavior Pro provides one.

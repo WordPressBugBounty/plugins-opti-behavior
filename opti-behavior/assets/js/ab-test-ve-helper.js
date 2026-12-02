@@ -14,9 +14,138 @@
 (function () {
     'use strict';
 
-    var VEHS = (typeof optiBehaviorVEHelper !== 'undefined' && optiBehaviorVEHelper.strings)
-        ? optiBehaviorVEHelper.strings
-        : {};
+    var VEHC = (typeof optiBehaviorVEHelper !== 'undefined' && optiBehaviorVEHelper) ? optiBehaviorVEHelper : {};
+    var VEHS = VEHC.strings ? VEHC.strings : {};
+
+    // The helper only ever works inside the editor frame. A top-level window
+    // (opened by window.open from anywhere) gets no listener and no UI.
+    var IN_FRAME = false;
+    try { IN_FRAME = !!window.parent && window.parent !== window; } catch (e) { IN_FRAME = false; }
+
+    // Origin of the editor page (wp-admin), printed by the server. Never read
+    // from a message. Falls back to this page's own origin.
+    var PARENT_ORIGIN = (typeof VEHC.parent_origin === 'string' && /^https?:\/\/[^\/]+$/i.test(VEHC.parent_origin))
+        ? VEHC.parent_origin
+        : window.location.origin;
+
+    /**
+     * Is this message from the editor that framed us?
+     * Same origin as the page or the wp-admin origin, AND sent by our parent.
+     */
+    function isTrustedParentMessage(event) {
+        if (!IN_FRAME || !event) return false;
+        if (event.source !== window.parent) return false;
+        return event.origin === window.location.origin || event.origin === PARENT_ORIGIN;
+    }
+
+    // ------------------------------------------------------------------
+    // HTML sanitizer (allow-list, parsed in an inert document, never regex)
+    // ------------------------------------------------------------------
+    var SAFE_TAGS = {
+        a: 1, abbr: 1, address: 1, article: 1, aside: 1, audio: 1, b: 1, bdi: 1, bdo: 1, blockquote: 1, br: 1,
+        button: 1, caption: 1, cite: 1, code: 1, col: 1, colgroup: 1, data: 1, dd: 1, del: 1, details: 1,
+        dfn: 1, div: 1, dl: 1, dt: 1, em: 1, fieldset: 1, figcaption: 1, figure: 1, footer: 1, form: 1,
+        h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, header: 1, hr: 1, i: 1, img: 1, input: 1, ins: 1, kbd: 1,
+        label: 1, legend: 1, li: 1, main: 1, mark: 1, nav: 1, ol: 1, optgroup: 1, option: 1, p: 1,
+        picture: 1, pre: 1, q: 1, s: 1, samp: 1, section: 1, select: 1, small: 1, source: 1, span: 1,
+        strong: 1, sub: 1, summary: 1, sup: 1, table: 1, tbody: 1, td: 1, textarea: 1, tfoot: 1, th: 1,
+        thead: 1, time: 1, tr: 1, track: 1, u: 1, ul: 1, 'var': 1, video: 1, wbr: 1
+    };
+    // Dropped WITH their content (anything else unknown is unwrapped).
+    var DROP_TAGS = {
+        script: 1, style: 1, iframe: 1, frame: 1, frameset: 1, object: 1, embed: 1, applet: 1, base: 1,
+        meta: 1, link: 1, svg: 1, math: 1, template: 1, noscript: 1, noembed: 1, noframes: 1, xmp: 1,
+        plaintext: 1, title: 1, head: 1, portal: 1, slot: 1, param: 1
+    };
+    var SAFE_ATTRS = {
+        accept: 1, align: 1, alt: 1, autocomplete: 1, autoplay: 1, border: 1, cellpadding: 1, cellspacing: 1,
+        checked: 1, cite: 1, 'class': 1, cols: 1, colspan: 1, controls: 1, datetime: 1, dir: 1, disabled: 1,
+        download: 1, 'for': 1, headers: 1, height: 1, hidden: 1, href: 1, hreflang: 1, id: 1, label: 1,
+        lang: 1, loading: 1, loop: 1, max: 1, maxlength: 1, method: 1, min: 1, minlength: 1, multiple: 1,
+        muted: 1, name: 1, open: 1, pattern: 1, placeholder: 1, playsinline: 1, poster: 1, preload: 1,
+        readonly: 1, rel: 1, required: 1, reversed: 1, role: 1, rows: 1, rowspan: 1, scope: 1, selected: 1,
+        sizes: 1, span: 1, src: 1, srcset: 1, start: 1, step: 1, style: 1, tabindex: 1, target: 1, title: 1,
+        type: 1, value: 1, width: 1, decoding: 1
+    };
+    // No form `action` / `formaction`: same rule as the server-side cleaning.
+    var URL_ATTRS = { href: 1, src: 1, poster: 1, cite: 1, srcset: 1 };
+
+    // Image change source (change.image_src): http / https or a site path only,
+    // same rule as Opti_Behavior_AB_Test_Manager::sanitize_image_src().
+    function isSafeImageSrc(value) {
+        var plain = String(value || '').replace(/[\u0000- \u007f-\u009f]+/g, '').toLowerCase();
+        if (!plain) return false;
+        var scheme = /^([a-z][a-z0-9+.\-]*):/.exec(plain);
+        return !scheme || scheme[1] === 'http' || scheme[1] === 'https';
+    }
+
+    function isSafeUrl(value, attr, tag) {
+        var plain = String(value || '').replace(/[\u0000- \u007f-\u009f]+/g, '').toLowerCase();
+        if (/^(javascript|vbscript|livescript|mocha|blob|filesystem):/.test(plain)) return false;
+        if (plain.indexOf('data:') === 0) {
+            // Inline raster images only (img / source src), never a document.
+            return (attr === 'src' || attr === 'srcset') && (tag === 'img' || tag === 'source') &&
+                /^data:image\/(png|gif|jpe?g|webp|avif);/.test(plain);
+        }
+        return true;
+    }
+
+    function cleanNode(node) {
+        var child = node.firstChild;
+        while (child) {
+            var next = child.nextSibling;
+            if (child.nodeType === 1) {
+                var tag = String(child.localName || child.nodeName || '').toLowerCase();
+                if (DROP_TAGS[tag] || child.namespaceURI !== 'http://www.w3.org/1999/xhtml') {
+                    node.removeChild(child);
+                } else if (!SAFE_TAGS[tag]) {
+                    cleanNode(child);
+                    while (child.firstChild) { node.insertBefore(child.firstChild, child); }
+                    node.removeChild(child);
+                } else {
+                    var attrs = [];
+                    for (var i = 0; i < child.attributes.length; i++) { attrs.push(child.attributes[i].name); }
+                    for (var j = 0; j < attrs.length; j++) {
+                        var name = attrs[j].toLowerCase();
+                        var val = child.getAttribute(attrs[j]);
+                        var keep = SAFE_ATTRS[name] || /^(data|aria)-[a-z0-9_.:-]+$/.test(name);
+                        if (keep && /^data-opti-ab-/.test(name)) keep = false;
+                        if (keep && URL_ATTRS[name] && !isSafeUrl(val, name, tag)) keep = false;
+                        if (keep && name === 'style' && /expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding|behavior\s*:|@import|url\s*\(\s*['"]?\s*(javascript|data:text)/i.test(val)) keep = false;
+                        if (!keep) child.removeAttribute(attrs[j]);
+                    }
+                    if (tag === 'a' && child.getAttribute('target') === '_blank') {
+                        child.setAttribute('rel', 'noopener noreferrer');
+                    }
+                    cleanNode(child);
+                }
+            } else if (child.nodeType !== 3) {
+                // Comments, processing instructions, CDATA.
+                node.removeChild(child);
+            }
+            child = next;
+        }
+    }
+
+    /**
+     * Return a safe copy of an HTML fragment: allow-listed tags and
+     * attributes, no handlers, no script / data-document URLs, no SVG / MathML.
+     */
+    function sanitizeHTML(html) {
+        if (html === null || typeof html === 'undefined') return '';
+        var doc;
+        try {
+            doc = new DOMParser().parseFromString('<!DOCTYPE html><html><body>' + String(html) + '</body></html>', 'text/html');
+        } catch (e) {
+            return '';
+        }
+        if (!doc || !doc.body) return '';
+        cleanNode(doc.body);
+        return doc.body.innerHTML;
+    }
+
+    // Exposed for the regression tests only (pure function, no side effect).
+    window.OptiAbVeSanitizeHTML = sanitizeHTML;
 
     var Helper = {
         mode: 'edit',
@@ -30,6 +159,11 @@
          * Detects `goal_select` mode when `opti_ab_goal_selector=1` is in the URL.
          */
         init: function () {
+            // Outside the editor frame: no listener, no editing UI.
+            if (!IN_FRAME) {
+                return;
+            }
+
             // Detect goal-selector mode: opened from the click-goal "Select Element" button.
             if (window.location.search.indexOf('opti_ab_goal_selector=1') !== -1) {
                 this.mode = 'goal_select';
@@ -265,6 +399,7 @@
             }, true);
 
             window.addEventListener('message', function (e) {
+                if (!isTrustedParentMessage(e)) return;
                 self.handleParentMessage(e);
             });
 
@@ -877,7 +1012,7 @@
                 }
 
                 var wrapper = document.createElement('div');
-                wrapper.innerHTML = html;
+                wrapper.innerHTML = sanitizeHTML(html);
 
                 // Insert each child node. Tag element roots with
                 // data-opti-ab-inserted so revertChanges can clean them up
@@ -918,6 +1053,7 @@
                 return;
             }
 
+            if (!isTrustedParentMessage(event)) return;
             if (!data || data.source !== 'opti-ab-ve-parent') return;
 
             switch (data.type) {
@@ -1140,7 +1276,7 @@
                     }
 
                     // Apply image source change.
-                    if (change.image_src && el.tagName && el.tagName.toLowerCase() === 'img') {
+                    if (change.image_src && isSafeImageSrc(change.image_src) && el.tagName && el.tagName.toLowerCase() === 'img') {
                         el.src = change.image_src;
                         el.srcset = ''; // Clear srcset to prevent browser using wrong source
                         el.removeAttribute('srcset');
@@ -1153,7 +1289,7 @@
 
                     // Apply HTML change.
                     if (change.html) {
-                        el.innerHTML = change.html;
+                        el.innerHTML = sanitizeHTML(change.html);
                     }
 
                     // Apply CSS change — split into individual declarations so we
@@ -1192,6 +1328,9 @@
                             var attrVal = change.attributes[attrName];
                             // Block risky inline event handlers — editor has a JS tab for that.
                             if (/^on[a-z]+$/i.test(attrName)) continue;
+                            if (/^(srcdoc|formaction|data-opti-ab-.*)$/i.test(attrName)) continue;
+                            if (attrVal !== null && typeof attrVal !== 'undefined' && attrVal !== '' &&
+                                !isSafeUrl(attrVal, String(attrName).toLowerCase() === 'action' ? 'action' : 'href', '')) continue;
                             try {
                                 if (attrVal === null || typeof attrVal === 'undefined' || attrVal === '') {
                                     el.removeAttribute(attrName);
@@ -1221,7 +1360,8 @@
                     }
 
                     // Apply custom JS snippet — runs once with el in scope.
-                    if (change.js && typeof change.js === 'string') {
+                    // Only for a user the server allows to store custom JS.
+                    if (change.js && typeof change.js === 'string' && String(VEHC.allow_js) === '1') {
                         this.runJsSnippet(change.js, el);
                     }
                 }
@@ -1514,7 +1654,7 @@
         notifyParent: function (data) {
             if (window.parent && window.parent !== window) {
                 data.source = 'opti-ab-ve-helper';
-                window.parent.postMessage(JSON.stringify(data), '*');
+                window.parent.postMessage(JSON.stringify(data), PARENT_ORIGIN);
             }
         }
     };

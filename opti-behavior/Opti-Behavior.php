@@ -3,7 +3,7 @@
  * Plugin Name: Opti-Behavior – Heatmaps, Funnels & Shop Analytics for WooCommerce
  * Plugin URI:  https://optiuser.com/
  * Description: Self-hosted heatmaps, funnels and shop analytics for WooCommerce: see where your store loses sales. Visitor data stays on your own server.
- * Version:     1.11.3
+ * Version:     1.11.3.1
  * Author:      OptiUser
  * Author URI:  https://optiuser.com/
  * License:     GPLv2 or later
@@ -81,7 +81,7 @@ if ( defined( 'OPTI_BEHAVIOR_HEATMAP' ) ) {
 }
 
 // Define plugin constants.
-define( 'OPTI_BEHAVIOR_HEATMAP_VERSION', '1.11.3' );
+define( 'OPTI_BEHAVIOR_HEATMAP_VERSION', '1.11.3.1' );
 define( 'OPTI_BEHAVIOR_HEATMAP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'OPTI_BEHAVIOR_HEATMAP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'OPTI_BEHAVIOR_HEATMAP_INCLUDES_DIR', OPTI_BEHAVIOR_HEATMAP_PLUGIN_DIR . 'includes/' );

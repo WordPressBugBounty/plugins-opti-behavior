@@ -850,6 +850,12 @@ class Opti_Behavior_AB_Test_Renderer {
 			return $html;
 		}
 
+		// Markup of every change is cleaned again at render time (rows stored
+		// before the save-time cleaning existed included).
+		if ( class_exists( 'Opti_Behavior_AB_Test_Manager' ) && method_exists( 'Opti_Behavior_AB_Test_Manager', 'sanitize_editor_markup' ) ) {
+			$changes = Opti_Behavior_AB_Test_Manager::sanitize_editor_markup( $changes );
+		}
+
 		$opti_behavior_js_changes = array(); // Changes that need JS (complex selectors).
 		$opti_behavior_cascade   = array(); // Inheritable CSS rules for cascade <style>.
 

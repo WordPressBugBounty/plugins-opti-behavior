@@ -588,6 +588,7 @@
                 return;
             }
 
+            if (!this.isTrustedIframeMessage(event)) return;
             if (!data || data.source !== 'opti-ab-ve-helper') return;
 
             switch (data.type) {
@@ -2075,10 +2076,37 @@
          */
         postToIframe: function (data) {
             var iframe = document.getElementById('opti-ab-ve-iframe');
-            if (iframe && iframe.contentWindow) {
+            var origin = this.frameOrigin();
+            if (iframe && iframe.contentWindow && origin) {
                 data.source = 'opti-ab-ve-parent';
-                iframe.contentWindow.postMessage(JSON.stringify(data), '*');
+                iframe.contentWindow.postMessage(JSON.stringify(data), origin);
             }
+        },
+
+        /**
+         * Origin of the editor frame, taken from the address the server
+         * printed in the iframe (never from a message). Cached so the
+         * about:blank step of reloadIframe() does not lose it.
+         */
+        frameOrigin: function () {
+            var iframe = document.getElementById('opti-ab-ve-iframe');
+            var src = iframe ? (iframe.getAttribute('src') || '') : '';
+            if (/^https?:/i.test(src)) {
+                try {
+                    this._frameOrigin = new URL(src, window.location.href).origin;
+                } catch (e) { /* keep the cached one */ }
+            }
+            return this._frameOrigin || '';
+        },
+
+        /**
+         * A message counts only when our own frame sent it, from its origin.
+         */
+        isTrustedIframeMessage: function (event) {
+            var iframe = document.getElementById('opti-ab-ve-iframe');
+            if (!event || !iframe || !iframe.contentWindow) return false;
+            if (event.source !== iframe.contentWindow) return false;
+            return event.origin === this.frameOrigin();
         },
 
         /**

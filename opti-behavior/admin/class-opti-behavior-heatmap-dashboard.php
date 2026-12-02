@@ -13329,7 +13329,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$cache_seed = class_exists( 'Opti_Behavior_Stats_Context' )
 			? Opti_Behavior_Stats_Context::cache_key( $context )
 			: md5( $start_date . '|' . $end_date );
-		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_screen_res_' . md5( 'dim-v3-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
+		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_screen_res_' . md5( 'dim-v4-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
 		$cached     = $this->get_dashboard_widget_cached_data( $cache_key, $start_date, $end_date, 'screen_resolution' );
 		if ( false !== $cached ) {
 			return $cached;
@@ -13384,7 +13384,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		foreach ( $map as $label => $count ) {
 			$display_label = 'Other' === $label ? __( 'Other', 'opti-behavior' ) : $label;
 			$data[] = array(
-				'resolution' => $display_label,
+				'resolution' => (string) $display_label,
 				'count'      => absint( $count ),
 				'_key'       => (string) $label,
 			);
@@ -13471,7 +13471,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		foreach ( $map as $label => $count ) {
 			$display_label = 'Other' === $label ? __( 'Other', 'opti-behavior' ) : $label;
 			$data[] = array(
-				'resolution' => $display_label,
+				'resolution' => (string) $display_label,
 				'count'      => absint( $count ),
 				'_key'       => (string) $label,
 			);
@@ -15078,7 +15078,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$cache_seed = class_exists( 'Opti_Behavior_Stats_Context' )
 			? Opti_Behavior_Stats_Context::cache_key( $context )
 			: md5( $start_date . '|' . $end_date );
-		$cache_key = opti_behavior_dashboard_cache_key( 'opti_behavior_device_types_' . md5( 'dim-v3-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
+		$cache_key = opti_behavior_dashboard_cache_key( 'opti_behavior_device_types_' . md5( 'dim-v4-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
 		$cached    = $this->get_dashboard_widget_cached_data( $cache_key, $start_date, $end_date, 'device_types' );
 		if ( false !== $cached ) {
 			return $cached;
@@ -15148,7 +15148,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 			}
 
 			$data[] = array(
-				'name'  => $display_label,
+				'name'  => (string) $display_label,
 				'count' => $count,
 				'_key'  => $label,
 			);
@@ -16405,7 +16405,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$cache_seed = class_exists( 'Opti_Behavior_Stats_Context' )
 			? Opti_Behavior_Stats_Context::cache_key( $context )
 			: md5( $start_date . '|' . $end_date );
-		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_browsers_' . md5( 'dim-v4-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
+		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_browsers_' . md5( 'dim-v5-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
 		$cached     = $this->get_dashboard_widget_cached_data( $cache_key, $start_date, $end_date, 'browsers' );
 		if ( false !== $cached ) {
 			return $cached;
@@ -16460,7 +16460,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		foreach ( $buckets as $label => $count ) {
 			$display_label = 'Other' === $label ? __( 'Other', 'opti-behavior' ) : $label;
 			$data[] = array(
-				'browser' => $display_label,
+				'browser' => (string) $display_label,
 				'count'   => absint( $count ),
 				'_key'    => (string) $label,
 			);
@@ -16545,7 +16545,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		foreach ( $buckets as $label => $count ) {
 			$display_label = 'Other' === $label ? __( 'Other', 'opti-behavior' ) : $label;
 			$data[] = array(
-				'browser' => $display_label,
+				'browser' => (string) $display_label,
 				'count'   => absint( $count ),
 				'_key'    => (string) $label,
 			);
@@ -16621,7 +16621,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$cache_seed = class_exists( 'Opti_Behavior_Stats_Context' )
 			? Opti_Behavior_Stats_Context::cache_key( $context )
 			: md5( $start_date . '|' . $end_date );
-		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_referrers_' . md5( 'dim-v5-paid|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
+		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_referrers_' . md5( 'dim-v6-paid|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
 		$cached     = $this->get_dashboard_widget_cached_data( $cache_key, $start_date, $end_date, 'referrers' );
 		if ( false !== $cached ) {
 			return $cached;
@@ -16860,7 +16860,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 				$display_label = __( 'Unclassified', 'opti-behavior' );
 			}
 			$out[] = array(
-				'referrer' => $display_label,
+				'referrer' => (string) $display_label,
 				'count' => intval($agg[$k]),
 				'domain' => $domain,
 				'favicon_url' => $favicon_url,
@@ -17266,7 +17266,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$cache_seed = class_exists( 'Opti_Behavior_Stats_Context' )
 			? Opti_Behavior_Stats_Context::cache_key( $context )
 			: md5( $start_date . '|' . $end_date );
-		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_os_' . md5( 'dim-v3-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
+		$cache_key  = opti_behavior_dashboard_cache_key( 'opti_behavior_os_' . md5( 'dim-v4-prev|' . $cache_seed . '|' . ( $this->is_spam_excluded() ? '1' : '0' ) ) );
 		$cached     = $this->get_dashboard_widget_cached_data( $cache_key, $start_date, $end_date, 'operating_systems' );
 		if ( false !== $cached ) {
 			return $cached;
@@ -17328,7 +17328,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$data = array();
 		foreach ( $map as $label => $count ) {
 			$display_label = 'Other' === $label ? __( 'Other', 'opti-behavior' ) : $label;
-			$data[] = array( 'os' => $display_label, 'count' => absint( $count ), '_key' => (string) $label );
+			$data[] = array( 'os' => (string) $display_label, 'count' => absint( $count ), '_key' => (string) $label );
 		}
 
 		if ( $unknown > 0 ) {
@@ -17409,7 +17409,7 @@ class Opti_Behavior_Heatmap_Dashboard {
 		$data = array();
 		foreach ( $map as $label => $count ) {
 			$display_label = 'Other' === $label ? __( 'Other', 'opti-behavior' ) : $label;
-			$data[] = array( 'os' => $display_label, 'count' => absint( $count ), '_key' => (string) $label );
+			$data[] = array( 'os' => (string) $display_label, 'count' => absint( $count ), '_key' => (string) $label );
 		}
 
 		if ( $unknown > 0 ) {

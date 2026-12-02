@@ -6,7 +6,7 @@ Tags: heatmap, funnel, woocommerce analytics, click tracking, conversion optimiz
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.11.3
+Stable tag: 1.11.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -424,6 +424,9 @@ The plugin connects to external services only in these cases:
 
 == Changelog ==
 
+= 1.11.3.1 - 2026-12-01 =
+* **Fix:** The Traffic dashboard block "Operating Systems" showed "This block could not be loaded." It loads again, and an unexpected value can no longer break a dashboard block.
+
 = 1.11.3 - 2026-11-30 =
 * **Change:** Smart Insights accepts extra tabs from Opti-Behavior Pro (Pro 1.11.3 adds an "Ads Insight" tab). The Free plugin collects no advertising data.
 * **Change:** Scheduled e-mail reports: an Ads block is shown when Opti-Behavior Pro provides one.
@@ -525,6 +528,9 @@ Full details of this release: changelog.txt (in the plugin folder) / [https://op
 Full changelog: changelog.txt (in the plugin folder) / [https://optiuser.com/opti-behavior/changelog/](https://optiuser.com/opti-behavior/changelog/)
 
 == Upgrade Notice ==
+
+= 1.11.3.1 =
+Fixes the "Operating Systems" block of the Traffic dashboard ("This block could not be loaded."). Update recommended.
 
 = 1.11.3 =
 A CDN / reverse proxy setting for correct visitor counts, more ad visits counted in the Paid Ads channel, Storage fixes and security hardening. If you use Opti-Behavior Pro, update it to 1.11.3 too.

@@ -237,6 +237,7 @@ class Opti_Behavior_AB_Test_Visual_Editor {
 				'opti_ab_visual_editor' => '1',
 				'opti_ab_test_id'       => $test_id,
 				'opti_ab_variant_id'    => $variant_id,
+				self::NONCE_ARG         => self::create_editor_nonce(),
 			),
 			$target_url
 		);
@@ -795,6 +796,57 @@ class Opti_Behavior_AB_Test_Visual_Editor {
 	}
 
 	/**
+	 * Query arg carrying the editor nonce on the frame / preview address.
+	 */
+	const NONCE_ARG = 'opti_ab_ve_nonce';
+
+	/**
+	 * Nonce action of the editor frame (also used by the Pro goal selector).
+	 */
+	const NONCE_ACTION = 'opti_ab_visual_editor';
+
+	/**
+	 * Nonce for the editor frame address, tied to the current user.
+	 *
+	 * @return string
+	 */
+	public static function create_editor_nonce() {
+		return wp_create_nonce( self::NONCE_ACTION );
+	}
+
+	/**
+	 * Does the current request carry a valid editor nonce of this user?
+	 *
+	 * @return bool
+	 */
+	public static function editor_nonce_valid() {
+		if ( empty( $_GET[ self::NONCE_ARG ] ) || ! is_string( $_GET[ self::NONCE_ARG ] ) ) {
+			return false;
+		}
+		$nonce = sanitize_text_field( wp_unslash( $_GET[ self::NONCE_ARG ] ) );
+		return false !== wp_verify_nonce( $nonce, self::NONCE_ACTION );
+	}
+
+	/**
+	 * Origin (scheme://host[:port]) of wp-admin, the window hosting the editor.
+	 *
+	 * @return string
+	 */
+	public static function admin_origin() {
+		$parts = wp_parse_url( admin_url() );
+		if ( empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return '';
+		}
+		$scheme = strtolower( $parts['scheme'] );
+		$origin = $scheme . '://' . strtolower( $parts['host'] );
+		// Browsers drop the default port from an origin.
+		if ( ! empty( $parts['port'] ) && ! ( ( 'http' === $scheme && 80 === (int) $parts['port'] ) || ( 'https' === $scheme && 443 === (int) $parts['port'] ) ) ) {
+			$origin .= ':' . (int) $parts['port'];
+		}
+		return $origin;
+	}
+
+	/**
 	 * Inject a helper script into the frontend when visual editor preview is active,
 	 * or when the goal element selector is open (`opti_ab_goal_selector=1`).
 	 *
@@ -810,8 +862,10 @@ class Opti_Behavior_AB_Test_Visual_Editor {
 			return;
 		}
 
-		// Only for logged-in admins.
-		if ( ! current_user_can( 'manage_options' ) ) {
+		// Only for logged-in admins who came from the editor itself: the
+		// frame address carries a nonce of this user. No nonce or a wrong one
+		// = the page is served normally, without the helper.
+		if ( ! current_user_can( 'manage_options' ) || ! self::editor_nonce_valid() ) {
 			return;
 		}
 
@@ -834,6 +888,10 @@ class Opti_Behavior_AB_Test_Visual_Editor {
 				'test_id'    => isset( $_GET['opti_ab_test_id'] ) ? absint( $_GET['opti_ab_test_id'] ) : 0,
 				// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 				'variant_id' => isset( $_GET['opti_ab_variant_id'] ) ? absint( $_GET['opti_ab_variant_id'] ) : 0,
+				// Origin of the editor page (wp-admin): the only window the
+				// helper talks to, besides its own origin.
+				'parent_origin' => self::admin_origin(),
+				'allow_js'      => Opti_Behavior_AB_Test_Manager::can_store_variant_js() ? '1' : '0',
 				'strings'    => array(
 					'goal_selector_instruction' => __( 'Click any element to use it as the goal target — hovering highlights elements', 'opti-behavior' ),
 					'goal_selector_selected'    => __( 'Element selected! The selector has been copied \xe2\x80\x94 closing\xe2\x80\xa6', 'opti-behavior' ),
@@ -917,6 +975,7 @@ class Opti_Behavior_AB_Test_Visual_Editor {
 				'opti_ab_preview_test'    => $test_id,
 				'opti_ab_preview_variant' => $variant_id,
 				'opti_ab_cache_bust'      => time(),
+				self::NONCE_ARG           => self::create_editor_nonce(),
 			),
 			$target_url
 		);

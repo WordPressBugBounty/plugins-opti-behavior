@@ -116,7 +116,21 @@ class Opti_Behavior_AB_Test_Manager {
 	 */
 	public static function sanitize_variant_data( $data ) {
 		if ( current_user_can( 'unfiltered_html' ) ) {
-			return $data;
+			// Visual editor markup is cleaned for every user; the rest of the
+			// data (custom JS included) stays byte for byte.
+			if ( is_string( $data ) ) {
+				$decoded = '' === $data ? null : json_decode( $data, true );
+				if ( ! is_array( $decoded ) ) {
+					return $data;
+				}
+				$clean = self::sanitize_editor_markup( $decoded );
+				if ( $clean === $decoded ) {
+					return $data;
+				}
+				$encoded = wp_json_encode( $clean );
+				return false === $encoded ? '{}' : $encoded;
+			}
+			return is_array( $data ) ? self::sanitize_editor_markup( $data ) : $data;
 		}
 
 		if ( is_string( $data ) ) {
@@ -145,6 +159,88 @@ class Opti_Behavior_AB_Test_Manager {
 	 */
 	public static function can_store_variant_js() {
 		return current_user_can( 'unfiltered_html' );
+	}
+
+	/**
+	 * Clean the HTML a visual editor change writes into the page.
+	 *
+	 * Allow-list = the post tags of wp_kses, minus anything that can run or
+	 * load code (script, style, iframe, object, embed, base, meta, link, svg,
+	 * math, form action, formaction, srcdoc, xlink:href). wp_kses also drops
+	 * on* attributes and javascript: / data: URLs.
+	 *
+	 * @param mixed $html Markup.
+	 * @return string
+	 */
+	public static function sanitize_editor_html( $html ) {
+		if ( ! is_string( $html ) || '' === $html ) {
+			return '';
+		}
+		$tags = wp_kses_allowed_html( 'post' );
+		foreach ( array( 'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base', 'meta', 'link', 'svg', 'math', 'template', 'noscript', 'portal' ) as $tag ) {
+			unset( $tags[ $tag ] );
+		}
+		foreach ( $tags as $tag => $attrs ) {
+			if ( ! is_array( $attrs ) ) {
+				continue;
+			}
+			foreach ( array_keys( $attrs ) as $attr ) {
+				if ( self::is_blocked_markup_attribute( $attr, $tag ) ) {
+					unset( $tags[ $tag ][ $attr ] );
+				}
+			}
+		}
+		return wp_kses( $html, $tags );
+	}
+
+	/**
+	 * Walk variant data / a changes list and clean the visual editor keys:
+	 * html, insert_after, value of an "html" change, attributes and the
+	 * attribute change. Other keys (custom JS, CSS, texts) are left alone.
+	 *
+	 * @param array $node Variant data, changes list or one change.
+	 * @return array
+	 */
+	public static function sanitize_editor_markup( array $node ) {
+		$action = isset( $node['action'] ) && is_string( $node['action'] ) ? $node['action'] : '';
+
+		foreach ( $node as $key => $value ) {
+			if ( is_array( $value ) ) {
+				$node[ $key ] = 'attributes' === $key
+					? self::sanitize_variant_attributes( $value )
+					: self::sanitize_editor_markup( $value );
+				continue;
+			}
+			if ( ! is_string( $value ) ) {
+				continue;
+			}
+			switch ( (string) $key ) {
+				case 'html':
+				case 'insert_after':
+					$node[ $key ] = self::sanitize_editor_html( $value );
+					break;
+				case 'image_src':
+					$node[ $key ] = self::sanitize_image_src( $value );
+					break;
+				case 'attr_name':
+					if ( self::is_unsafe_attribute_name( $value ) ) {
+						$node[ $key ] = '';
+					}
+					break;
+				case 'value':
+					if ( 'html' === $action ) {
+						$node[ $key ] = self::sanitize_editor_html( $value );
+					} elseif ( 'attribute' === $action ) {
+						$name = isset( $node['attr_name'] ) && is_string( $node['attr_name'] ) ? $node['attr_name'] : '';
+						if ( self::is_unsafe_attribute_name( $name ) || self::is_unsafe_attribute_value( $value ) ) {
+							$node[ $key ] = '';
+						}
+					}
+					break;
+			}
+		}
+
+		return $node;
 	}
 
 	/**
@@ -179,6 +275,8 @@ class Opti_Behavior_AB_Test_Manager {
 					break;
 				case 'html':
 				case 'insert_after':
+					$node[ $key ] = self::sanitize_editor_html( $value );
+					break;
 				case 'content':
 				case 'full_description':
 				case 'description':
@@ -194,6 +292,8 @@ class Opti_Behavior_AB_Test_Manager {
 					$node[ $key ] = str_replace( array( '<', '{', '}' ), '', $value );
 					break;
 				case 'image_src':
+					$node[ $key ] = self::sanitize_image_src( $value );
+					break;
 				case 'image_url':
 				case 'url':
 				case 'redirect_url':
@@ -207,7 +307,7 @@ class Opti_Behavior_AB_Test_Manager {
 					break;
 				case 'value':
 					if ( 'html' === $action ) {
-						$node[ $key ] = wp_kses_post( $value );
+						$node[ $key ] = self::sanitize_editor_html( $value );
 					} elseif ( 'css' === $action ) {
 						$node[ $key ] = self::sanitize_variant_css( $value );
 					} elseif ( 'attribute' === $action ) {
@@ -260,7 +360,40 @@ class Opti_Behavior_AB_Test_Manager {
 	 */
 	private static function is_unsafe_attribute_name( $name ) {
 		$name = strtolower( trim( (string) $name ) );
-		return 0 === strpos( $name, 'on' ) || 'srcdoc' === $name || ! preg_match( '/^[a-z_:][a-z0-9_.:-]*$/', $name );
+		return self::is_blocked_markup_attribute( $name ) || ! preg_match( '/^[a-z_:][a-z0-9_.:-]*$/', $name );
+	}
+
+	/**
+	 * The one rule for attributes a visual editor change may never write:
+	 * event handlers, formaction, srcdoc, xlink:href and a form action.
+	 * Used by sanitize_editor_html() and by every attribute write path.
+	 *
+	 * @param string $name Attribute name.
+	 * @param string $tag  Tag name when known; '' = any element (an attribute
+	 *                     change targets a selector, so "action" is refused).
+	 * @return bool
+	 */
+	private static function is_blocked_markup_attribute( $name, $tag = '' ) {
+		$name = strtolower( trim( (string) $name ) );
+		$tag  = strtolower( (string) $tag );
+		return 0 === strpos( $name, 'on' )
+			|| in_array( $name, array( 'formaction', 'srcdoc', 'xlink:href' ), true )
+			|| ( 'action' === $name && ( '' === $tag || 'form' === $tag ) );
+	}
+
+	/**
+	 * Image source of an "image" change: http / https or a site-relative
+	 * path only. Anything else (javascript:, data:, vbscript:...) becomes ''
+	 * and the change is skipped at render.
+	 *
+	 * @param mixed $value Image URL.
+	 * @return string
+	 */
+	public static function sanitize_image_src( $value ) {
+		if ( ! is_string( $value ) || '' === trim( $value ) || self::is_unsafe_attribute_value( $value ) ) {
+			return '';
+		}
+		return (string) esc_url_raw( $value, array( 'http', 'https' ) );
 	}
 
 	/**
